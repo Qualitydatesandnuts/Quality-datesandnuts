@@ -11,7 +11,7 @@ import { razorpayEnabled, createRazorpayOrder, verifyRazorpaySignature, razorpay
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
 const app = express();
-// const PORT = process.env.API_PORT || 4000;
+const PORT = process.env.PORT || 4000;
 const SECRET = process.env.JWT_SECRET || 'qdn-dev-secret-change-in-production';
 const FREE_SHIPPING_ABOVE = 999;
 const SHIPPING_FEE = 49;
