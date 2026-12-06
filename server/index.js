@@ -897,8 +897,6 @@ app.get(/.*/, (req, res, next) => {
   res.sendFile(path.join(DIST_DIR, 'index.html'));
 });
 
-const PORT = process.env.PORT || process.env.API_PORT || 4000;
-
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Quality Dates & Nuts running on port ${PORT}`);
 });
