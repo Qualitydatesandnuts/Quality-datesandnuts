@@ -1,4 +1,4 @@
-import { db, pool } from './db.js';
+import { db } from './db.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,7 @@ if (!fs.existsSync(GEN_DIR)) fs.mkdirSync(GEN_DIR, { recursive: true });
 // Safety guard: seeding ERASES the whole catalog. Once the store has data,
 // require an explicit --force so it can't be wiped by accident.
 const force = process.argv.includes('--force');
-const existingProducts = (await db.get('SELECT COUNT(*) AS n FROM products')).n;
+const existingProducts = db.prepare('SELECT COUNT(*) AS n FROM products').get().n;
 if (existingProducts > 0 && !force) {
   console.log(`Catalog already has ${existingProducts} products — nothing was changed.`);
   console.log('Re-seeding would ERASE all products, coupons, reviews, announcements and blog posts');
@@ -21,7 +21,6 @@ if (existingProducts > 0 && !force) {
   console.log('Orders and customer accounts are always kept.');
   console.log('');
   console.log('If you really want to reset the catalog, run:  npm run seed -- --force');
-  await pool.end();
   process.exit(0);
 }
 
@@ -95,9 +94,9 @@ const catalog = [
 ];
 
 // ---------- Seed ----------
-await db.exec('DELETE FROM reviews; DELETE FROM products; DELETE FROM coupons;');
+db.exec('DELETE FROM reviews; DELETE FROM products; DELETE FROM coupons;');
 
-const INSERT_PRODUCT = (`INSERT INTO products
+const insert = db.prepare(`INSERT INTO products
   (slug, name, category, price, mrp, weight, badge, rating, review_count, stock, featured, description, benefits, image, images, variants)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
 
@@ -135,7 +134,7 @@ function autoVariants(p) {
   });
 }
 
-for (const [i, p] of catalog.entries()) {
+catalog.forEach((p, i) => {
   let image = p.image;
   let images = p.images;
   if (!image) {
@@ -144,26 +143,27 @@ for (const [i, p] of catalog.entries()) {
     image = `/product/gen/${file}`;
     images = [image];
   }
-  await db.run(INSERT_PRODUCT, p.slug, p.name, p.category, p.price, p.mrp, p.weight, p.badge, p.rating, p.reviewCount, 100, p.featured || 0, p.description, JSON.stringify(p.benefits || []), image, JSON.stringify(images || [image]), JSON.stringify(variantMap[p.slug] || autoVariants(p)));
-}
+  insert.run(p.slug, p.name, p.category, p.price, p.mrp, p.weight, p.badge, p.rating, p.reviewCount, 100, p.featured || 0, p.description, JSON.stringify(p.benefits || []), image, JSON.stringify(images || [image]), JSON.stringify(variantMap[p.slug] || autoVariants(p)));
+});
 
-const INSERT_COUPON = 'INSERT INTO coupons (code, percent, min_order, active) VALUES (?, ?, ?, 1)';
-await db.run(INSERT_COUPON, 'WELCOME10', 10, 0);
-await db.run(INSERT_COUPON, 'QDN15', 15, 999);
+const insertCoupon = db.prepare('INSERT INTO coupons (code, percent, min_order, active) VALUES (?, ?, ?, 1)');
+insertCoupon.run('WELCOME10', 10, 0);
+insertCoupon.run('QDN15', 15, 999);
 
 // Announcements shown in the site-wide marquee (editable from the admin portal)
-await db.exec('DELETE FROM announcements;');
-for (const t of [
+db.exec('DELETE FROM announcements;');
+const insertAnnouncement = db.prepare('INSERT INTO announcements (text, active) VALUES (?, 1)');
+[
   '🌴 Free shipping on orders above ₹999',
   '🎁 Use code WELCOME10 for 10% off your first order',
   '🚚 Same-day dispatch for orders before 2pm',
   '💚 100% natural — no added sugar or preservatives',
   '💳 Easy payment — UPI · GPay · PhonePe · Cards',
-]) await db.run('INSERT INTO announcements (text, active) VALUES (?, 1)', t);
+].forEach((t) => insertAnnouncement.run(t));
 
 // Sample blog post (manage from the admin portal)
-await db.exec('DELETE FROM blog_posts;');
-await db.run('INSERT INTO blog_posts (slug, title, excerpt, content, image, published) VALUES (?, ?, ?, ?, ?, 1)', 
+db.exec('DELETE FROM blog_posts;');
+db.prepare('INSERT INTO blog_posts (slug, title, excerpt, content, image, published) VALUES (?, ?, ?, ?, ?, 1)').run(
   '5-reasons-dates-are-natures-perfect-snack',
   '5 Reasons Dates Are Nature’s Perfect Snack',
   'From steady natural energy to gut-friendly fibre — here is why dates deserve a place in your daily routine.',
@@ -189,12 +189,12 @@ Try them fresh: order before 2pm and we dispatch the same day.`,
 );
 
 // Seed a few reviews on the flagship
-const flagship = await db.get('SELECT id FROM products WHERE slug = ?', 'almond-dates-400g');
+const flagship = db.prepare('SELECT id FROM products WHERE slug = ?').get('almond-dates-400g');
 if (flagship) {
-  const INSERT_REVIEW = 'INSERT INTO reviews (product_id, name, rating, comment) VALUES (?, ?, ?, ?)';
-  await db.run(INSERT_REVIEW, flagship.id, 'Ayesha K.', 5, 'The dates are incredibly fresh and the almond inside makes it a complete snack. Ordered thrice already!');
-  await db.run(INSERT_REVIEW, flagship.id, 'Rahul M.', 5, 'Bought for Diwali gifting — packaging and quality were both outstanding.');
-  await db.run(INSERT_REVIEW, flagship.id, 'Fatima S.', 4, 'Delicious and clearly premium quality. Wish there was a 1kg pack.');
+  const r = db.prepare('INSERT INTO reviews (product_id, name, rating, comment) VALUES (?, ?, ?, ?)');
+  r.run(flagship.id, 'Ayesha K.', 5, 'The dates are incredibly fresh and the almond inside makes it a complete snack. Ordered thrice already!');
+  r.run(flagship.id, 'Rahul M.', 5, 'Bought for Diwali gifting — packaging and quality were both outstanding.');
+  r.run(flagship.id, 'Fatima S.', 4, 'Delicious and clearly premium quality. Wish there was a 1kg pack.');
 }
 
 // ---------- SEO artifacts: sitemap.xml + robots.txt + llms.txt ----------
@@ -245,4 +245,3 @@ ${catalog.map((p) => `- [${p.name} ${p.weight}](${SITE_URL}/product/${p.slug}): 
 
 console.log(`Seeded ${catalog.length} products, 2 coupons, 3 reviews.`);
 console.log('Generated public/sitemap.xml, robots.txt, llms.txt and SVG product art.');
-await pool.end();
