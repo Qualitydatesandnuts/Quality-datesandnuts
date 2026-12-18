@@ -4,13 +4,18 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { db, rowToProduct, getSetting, setSetting } from './db.js';
+import { db, DATA_DIR, rowToProduct, getSetting, setSetting } from './db.js';
 import { notifyOrderStatus, notifyAdminNewOrder, lowStockAlert } from './notifications.js';
 import { razorpayEnabled, createRazorpayOrder, verifyRazorpaySignature, razorpayKeyId } from './razorpay.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
-const PRODUCT_UPLOADS_DIR = path.join(PUBLIC_DIR, 'product', 'uploads');
-const REVIEW_UPLOADS_DIR = path.join(PUBLIC_DIR, 'product', 'reviews');
+// Uploads live next to the database in DATA_DIR (the persistent volume on Railway),
+// so they survive redeploys. Files from before this change may still sit in
+// public/product/..., so those folders are kept as a read-only fallback.
+const PRODUCT_UPLOADS_DIR = path.join(DATA_DIR, 'uploads', 'products');
+const REVIEW_UPLOADS_DIR = path.join(DATA_DIR, 'uploads', 'reviews');
+const LEGACY_PRODUCT_UPLOADS_DIR = path.join(PUBLIC_DIR, 'product', 'uploads');
+const LEGACY_REVIEW_UPLOADS_DIR = path.join(PUBLIC_DIR, 'product', 'reviews');
 
 // Files written at runtime are not part of the static frontend build, so they are
 // served by the API. Map legacy /product/... paths onto the API routes.
@@ -44,8 +49,10 @@ const SHIPPING_FEE = 49;
 
 app.use(cors());
 app.use(express.json({ limit: '15mb' })); // product images arrive as base64 data URLs
-app.use('/api/uploads', express.static(PRODUCT_UPLOADS_DIR, { fallthrough: false, index: false }));
-app.use('/api/review-photos', express.static(REVIEW_UPLOADS_DIR, { fallthrough: false, index: false }));
+app.use('/api/uploads', express.static(PRODUCT_UPLOADS_DIR, { index: false }));
+app.use('/api/uploads', express.static(LEGACY_PRODUCT_UPLOADS_DIR, { fallthrough: false, index: false }));
+app.use('/api/review-photos', express.static(REVIEW_UPLOADS_DIR, { index: false }));
+app.use('/api/review-photos', express.static(LEGACY_REVIEW_UPLOADS_DIR, { fallthrough: false, index: false }));
 
 // ---------- auth helpers (scrypt + HMAC token, no extra deps) ----------
 function hashPassword(password) {
