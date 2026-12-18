@@ -9,6 +9,32 @@ import { notifyOrderStatus, notifyAdminNewOrder, lowStockAlert } from './notific
 import { razorpayEnabled, createRazorpayOrder, verifyRazorpaySignature, razorpayKeyId } from './razorpay.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+const PRODUCT_UPLOADS_DIR = path.join(PUBLIC_DIR, 'product', 'uploads');
+const REVIEW_UPLOADS_DIR = path.join(PUBLIC_DIR, 'product', 'reviews');
+
+// Files written at runtime are not part of the static frontend build, so they are
+// served by the API. Map legacy /product/... paths onto the API routes.
+const LEGACY_UPLOAD_PREFIXES = [
+  ['/product/uploads/', '/api/uploads/'],
+  ['/product/reviews/', '/api/review-photos/'],
+];
+function toApiUploadPath(image) {
+  if (typeof image !== 'string') return image;
+  for (const [from, to] of LEGACY_UPLOAD_PREFIXES) {
+    if (image.startsWith(from)) return to + image.slice(from.length);
+  }
+  return image;
+}
+
+// One-time data fix: rewrite legacy upload paths already stored in the database
+// (products, order item snapshots, review photos, blog covers).
+for (const [from, to] of LEGACY_UPLOAD_PREFIXES) {
+  db.prepare('UPDATE products SET image = REPLACE(image, ?, ?), images = REPLACE(images, ?, ?) WHERE image LIKE ? OR images LIKE ?')
+    .run(from, to, from, to, `%${from}%`, `%${from}%`);
+  db.prepare('UPDATE orders SET items = REPLACE(items, ?, ?) WHERE items LIKE ?').run(from, to, `%${from}%`);
+  db.prepare('UPDATE reviews SET image = REPLACE(image, ?, ?) WHERE image LIKE ?').run(from, to, `${from}%`);
+  db.prepare('UPDATE blog_posts SET image = REPLACE(image, ?, ?) WHERE image LIKE ?').run(from, to, `${from}%`);
+}
 
 const app = express();
 const PORT = process.env.API_PORT || 4000;
@@ -18,6 +44,8 @@ const SHIPPING_FEE = 49;
 
 app.use(cors());
 app.use(express.json({ limit: '15mb' })); // product images arrive as base64 data URLs
+app.use('/api/uploads', express.static(PRODUCT_UPLOADS_DIR, { fallthrough: false, index: false }));
+app.use('/api/review-photos', express.static(REVIEW_UPLOADS_DIR, { fallthrough: false, index: false }));
 
 // ---------- auth helpers (scrypt + HMAC token, no extra deps) ----------
 function hashPassword(password) {
@@ -85,6 +113,18 @@ if (!db.prepare("SELECT id FROM users WHERE role = 'admin'").get()) {
 }
 
 // ---------- products ----------
+function productWithPublicImagePaths(row) {
+  const product = rowToProduct(row);
+  if (!product) return product;
+  return {
+    ...product,
+    image: toApiUploadPath(product.image),
+    images: (Array.isArray(product.images) ? product.images : [])
+      .filter((image) => typeof image === 'string' && image)
+      .map(toApiUploadPath),
+  };
+}
+
 app.get('/api/products', (req, res) => {
   const { category, search, sort, featured } = req.query;
   let sql = 'SELECT * FROM products WHERE 1=1';
@@ -96,7 +136,7 @@ app.get('/api/products', (req, res) => {
   else if (sort === 'price-desc') sql += ' ORDER BY price DESC';
   else if (sort === 'rating') sql += ' ORDER BY rating DESC';
   else sql += ' ORDER BY featured DESC, review_count DESC';
-  res.json(db.prepare(sql).all(...params).map(rowToProduct));
+  res.json(db.prepare(sql).all(...params).map(productWithPublicImagePaths));
 });
 
 app.get('/api/categories', (_req, res) => {
@@ -118,15 +158,15 @@ function frequentlyBoughtWith(productId, limit = 4) {
   return ids
     .map((id) => db.prepare('SELECT * FROM products WHERE id = ?').get(id))
     .filter(Boolean)
-    .map(rowToProduct);
+    .map(productWithPublicImagePaths);
 }
 
 app.get('/api/products/:slug', (req, res) => {
   const row = db.prepare('SELECT * FROM products WHERE slug = ?').get(req.params.slug);
   if (!row) return res.status(404).json({ error: 'Product not found' });
-  const product = rowToProduct(row);
+  const product = productWithPublicImagePaths(row);
   const boughtTogether = frequentlyBoughtWith(row.id);
-  const related = db.prepare('SELECT * FROM products WHERE category = ? AND id != ? LIMIT 4').all(row.category, row.id).map(rowToProduct);
+  const related = db.prepare('SELECT * FROM products WHERE category = ? AND id != ? LIMIT 4').all(row.category, row.id).map(productWithPublicImagePaths);
   const reviews = db.prepare('SELECT id, name, rating, comment, image, verified, created_at FROM reviews WHERE product_id = ? ORDER BY verified DESC, id DESC LIMIT 20').all(row.id);
   res.json({ product, related, boughtTogether, reviews });
 });
@@ -134,6 +174,9 @@ app.get('/api/products/:slug', (req, res) => {
 app.post('/api/reviews', (req, res) => {
   const { productId, name, rating, comment, imageDataUrl, orderNumber } = req.body || {};
   if (!productId || !name || !rating) return res.status(400).json({ error: 'productId, name and rating are required' });
+  const stars = Math.round(Number(rating));
+  if (!Number.isFinite(stars) || stars < 1 || stars > 5) return res.status(400).json({ error: 'rating must be a number from 1 to 5' });
+  if (!db.prepare('SELECT id FROM products WHERE id = ?').get(productId)) return res.status(404).json({ error: 'Product not found' });
 
   // Optional photo, saved alongside product uploads
   let image = '';
@@ -142,11 +185,10 @@ app.post('/api/reviews', (req, res) => {
     if (match) {
       const buffer = Buffer.from(match[2], 'base64');
       if (buffer.length <= 4 * 1024 * 1024) {
-        const dir = path.join(PUBLIC_DIR, 'product', 'reviews');
-        fs.mkdirSync(dir, { recursive: true });
+        fs.mkdirSync(REVIEW_UPLOADS_DIR, { recursive: true });
         const file = `review-${Date.now()}.${match[1] === 'jpeg' ? 'jpg' : match[1]}`;
-        fs.writeFileSync(path.join(dir, file), buffer);
-        image = `/product/reviews/${file}`;
+        fs.writeFileSync(path.join(REVIEW_UPLOADS_DIR, file), buffer);
+        image = `/api/review-photos/${file}`;
       }
     }
   }
@@ -159,7 +201,7 @@ app.post('/api/reviews', (req, res) => {
   }
 
   db.prepare('INSERT INTO reviews (product_id, name, rating, comment, image, verified) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(productId, String(name).slice(0, 60), Math.min(5, Math.max(1, Number(rating))), String(comment || '').slice(0, 1000), image, verified);
+    .run(productId, String(name).slice(0, 60), stars, String(comment || '').slice(0, 1000), image, verified);
   const agg = db.prepare('SELECT AVG(rating) as avg, COUNT(*) as count FROM reviews WHERE product_id = ?').get(productId);
   db.prepare('UPDATE products SET rating = ?, review_count = ? WHERE id = ?').run(Math.round(agg.avg * 10) / 10, agg.count, productId);
   res.json({ ok: true });
@@ -230,7 +272,7 @@ app.post('/api/orders', async (req, res) => {
       price = v.price;
       weight = v.label;
     }
-    priced.push({ id: row.id, slug: row.slug, name: row.name, weight, variant: item.variant || '', image: row.image, price, quantity: qty });
+    priced.push({ id: row.id, slug: row.slug, name: row.name, weight, variant: item.variant || '', image: toApiUploadPath(row.image), price, quantity: qty });
   }
   const subtotal = priced.reduce((s, i) => s + i.price * i.quantity, 0);
 
@@ -480,11 +522,10 @@ app.post('/api/admin/upload', requireAdmin, (req, res) => {
   const ext = match[1] === 'svg+xml' ? 'svg' : match[1] === 'jpeg' ? 'jpg' : match[1];
   const buffer = Buffer.from(match[2], 'base64');
   if (buffer.length > 8 * 1024 * 1024) return res.status(400).json({ error: 'Image too large (max 8MB)' });
-  const dir = path.join(PUBLIC_DIR, 'product', 'uploads');
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(PRODUCT_UPLOADS_DIR, { recursive: true });
   const file = `${slugify(path.parse(name || 'image').name) || 'image'}-${Date.now()}.${ext}`;
-  fs.writeFileSync(path.join(dir, file), buffer);
-  res.json({ path: `/product/uploads/${file}` });
+  fs.writeFileSync(path.join(PRODUCT_UPLOADS_DIR, file), buffer);
+  res.json({ path: `/api/uploads/${file}` });
 });
 
 function productBody(req, res) {
@@ -506,8 +547,11 @@ function productBody(req, res) {
     featured: featured ? 1 : 0,
     description: description || '',
     benefits: JSON.stringify(Array.isArray(benefits) ? benefits : String(benefits || '').split('\n').map((b) => b.trim()).filter(Boolean)),
-    image,
-    images: JSON.stringify(Array.isArray(images) && images.length ? images : [image]),
+    image: toApiUploadPath(String(image)),
+    images: JSON.stringify((() => {
+      const list = (Array.isArray(images) ? images : []).filter((i) => typeof i === 'string' && i).map(toApiUploadPath);
+      return list.length ? list : [toApiUploadPath(String(image))];
+    })()),
   };
 }
 
@@ -518,7 +562,7 @@ app.post('/api/admin/products', requireAdmin, (req, res) => {
   const info = db.prepare(`INSERT INTO products (slug, name, category, price, mrp, weight, badge, stock, featured, description, benefits, image, images, variants)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(slug, p.name, p.category, p.price, p.mrp, p.weight, p.badge, p.stock, p.featured, p.description, p.benefits, p.image, p.images, p.variants);
-  res.json(rowToProduct(db.prepare('SELECT * FROM products WHERE id = ?').get(info.lastInsertRowid)));
+  res.json(productWithPublicImagePaths(db.prepare('SELECT * FROM products WHERE id = ?').get(info.lastInsertRowid)));
 });
 
 app.put('/api/admin/products/:id', requireAdmin, (req, res) => {
@@ -528,7 +572,7 @@ app.put('/api/admin/products/:id', requireAdmin, (req, res) => {
   if (!p) return;
   db.prepare(`UPDATE products SET name = ?, category = ?, price = ?, mrp = ?, weight = ?, badge = ?, stock = ?, featured = ?, description = ?, benefits = ?, image = ?, images = ?, variants = ? WHERE id = ?`)
     .run(p.name, p.category, p.price, p.mrp, p.weight, p.badge, p.stock, p.featured, p.description, p.benefits, p.image, p.images, p.variants, req.params.id);
-  res.json(rowToProduct(db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id)));
+  res.json(productWithPublicImagePaths(db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id)));
 });
 
 app.delete('/api/admin/products/:id', requireAdmin, (req, res) => {
@@ -767,7 +811,7 @@ app.get('/api/config', (_req, res) => {
 // ---------- Google Merchant Center feed (RSS 2.0 product feed) ----------
 app.get('/api/feeds/google-merchant.xml', (_req, res) => {
   const SITE_URL = process.env.SITE_URL || 'https://qualitydatesandnuts.com';
-  const products = db.prepare('SELECT * FROM products').all().map(rowToProduct);
+  const products = db.prepare('SELECT * FROM products').all().map(productWithPublicImagePaths);
   const items = products.map((p) => `    <item>
       <g:id>${p.slug}</g:id>
       <g:title>${p.name} ${p.weight}</g:title>
