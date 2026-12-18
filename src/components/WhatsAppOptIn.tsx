@@ -74,7 +74,7 @@ export default function WhatsAppOptIn() {
               onChange={(e) => setPhone(e.target.value)}
               placeholder="WhatsApp number"
               aria-label="WhatsApp number"
-              pattern="[0-9+ -]{10,}"
+              pattern="[0-9+ \-]{10,}" title="10-digit mobile number"
               className="flex-1 bg-cream rounded-full px-5 py-3 text-sm outline-none border border-espresso/10 focus:border-gold transition-colors"
             />
             <button type="submit" disabled={busy} className="bg-[#25D366] text-white px-5 rounded-full text-sm font-bold hover:brightness-95 transition-all disabled:opacity-50">

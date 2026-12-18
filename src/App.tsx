@@ -1,5 +1,5 @@
 import { BrowserRouter, Routes, Route, useLocation, Link } from 'react-router-dom';
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import Navbar from './components/Navbar';
 import AnnouncementBar from './components/AnnouncementBar';
@@ -7,32 +7,35 @@ import CartDrawer from './components/CartDrawer';
 import Footer from './components/Footer';
 import WhatsAppButton from './components/WhatsAppButton';
 import WhatsAppOptIn from './components/WhatsAppOptIn';
+import VisitorPing from './components/VisitorPing';
 import Home from './pages/Home';
 import Shop from './pages/Shop';
 import ProductDetail from './pages/ProductDetail';
 import Checkout from './pages/Checkout';
 import OrderSuccess from './pages/OrderSuccess';
-import TrackOrder from './pages/TrackOrder';
-import Account from './pages/Account';
-import Wishlist from './pages/Wishlist';
-import Faq from './pages/Faq';
-import About from './pages/About';
-import Blog from './pages/Blog';
-import BlogPostPage from './pages/BlogPostPage';
-import Occasion from './pages/Occasion';
-import Subscribe from './pages/Subscribe';
-import Invoice from './pages/Invoice';
-import AdminLayout from './pages/admin/AdminLayout';
-import Dashboard from './pages/admin/Dashboard';
-import AdminProducts from './pages/admin/AdminProducts';
-import AdminOrders from './pages/admin/AdminOrders';
-import AdminReviews from './pages/admin/AdminReviews';
-import AdminOffers from './pages/admin/AdminOffers';
-import AdminBlog from './pages/admin/AdminBlog';
-import AdminBroadcast from './pages/admin/AdminBroadcast';
-import AdminSettings from './pages/admin/AdminSettings';
-import AdminRecovery from './pages/admin/AdminRecovery';
-import AdminUsers from './pages/admin/AdminUsers';
+// Pages outside the main shop → product → checkout path load on demand
+const TrackOrder = lazy(() => import('./pages/TrackOrder'));
+const Account = lazy(() => import('./pages/Account'));
+const Wishlist = lazy(() => import('./pages/Wishlist'));
+const Faq = lazy(() => import('./pages/Faq'));
+const About = lazy(() => import('./pages/About'));
+const Blog = lazy(() => import('./pages/Blog'));
+const BlogPostPage = lazy(() => import('./pages/BlogPostPage'));
+const Occasion = lazy(() => import('./pages/Occasion'));
+const Subscribe = lazy(() => import('./pages/Subscribe'));
+const Invoice = lazy(() => import('./pages/Invoice'));
+// The admin portal is loaded only when someone opens /admin, so shoppers don't download it
+const AdminLayout = lazy(() => import('./pages/admin/AdminLayout'));
+const Dashboard = lazy(() => import('./pages/admin/Dashboard'));
+const AdminProducts = lazy(() => import('./pages/admin/AdminProducts'));
+const AdminOrders = lazy(() => import('./pages/admin/AdminOrders'));
+const AdminReviews = lazy(() => import('./pages/admin/AdminReviews'));
+const AdminOffers = lazy(() => import('./pages/admin/AdminOffers'));
+const AdminBlog = lazy(() => import('./pages/admin/AdminBlog'));
+const AdminBroadcast = lazy(() => import('./pages/admin/AdminBroadcast'));
+const AdminSettings = lazy(() => import('./pages/admin/AdminSettings'));
+const AdminRecovery = lazy(() => import('./pages/admin/AdminRecovery'));
+const AdminUsers = lazy(() => import('./pages/admin/AdminUsers'));
 import { I18nProvider } from './lib/i18n';
 import { api } from './lib/api';
 import { applyTheme, getTheme, loadAnalytics } from './lib/prefs';
@@ -74,6 +77,7 @@ function AnimatedRoutes() {
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.28, ease: 'easeOut' }}
       >
+        <Suspense fallback={<div className="min-h-screen" aria-busy="true" />}>
         <Routes location={location}>
           <Route path="/" element={<Home />} />
           <Route path="/shop" element={<Shop />} />
@@ -92,6 +96,7 @@ function AnimatedRoutes() {
           <Route path="/invoice/:orderNumber" element={<Invoice />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
+        </Suspense>
       </motion.div>
   );
 }
@@ -108,6 +113,7 @@ function StoreLayout() {
       <CartDrawer />
       <WhatsAppButton />
       <WhatsAppOptIn />
+      <VisitorPing />
     </div>
   );
 }
@@ -130,7 +136,7 @@ export default function App() {
             <WishlistProvider>
               <ScrollToTop />
               <Routes>
-                <Route path="/admin" element={<AdminLayout />}>
+                <Route path="/admin" element={<Suspense fallback={<div className="min-h-screen bg-cream flex items-center justify-center text-cocoa-light">Loading…</div>}><AdminLayout /></Suspense>}>
                   <Route index element={<Dashboard />} />
                   <Route path="products" element={<AdminProducts />} />
                   <Route path="orders" element={<AdminOrders />} />

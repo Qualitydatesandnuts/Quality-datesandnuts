@@ -34,7 +34,7 @@ export default function ProductCard({ product, index = 0 }: { product: Product; 
       transition={{ type: 'spring', stiffness: 90, damping: 18, delay: (index % 4) * 0.06 }}
       className="group relative flex flex-col"
     >
-      <Link to={`/product/${product.slug}`} aria-label={`View ${product.name}`} className="flex flex-col h-full">
+      <Link to={`/product/${product.slug}`} className="flex flex-col h-full">
         <div className="relative w-full aspect-[4/5] rounded-3xl overflow-hidden bg-cream-dark mb-4">
           <motion.img
             src={product.image}

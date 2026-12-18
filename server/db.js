@@ -138,6 +138,13 @@ export const SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS orders_customer_phone_idx ON orders (customer_phone);
   CREATE INDEX IF NOT EXISTS orders_user_id_idx ON orders (user_id);
+  CREATE INDEX IF NOT EXISTS orders_payment_id_idx ON orders (payment_id);
+  -- points_credited: loyalty/referral points for this order have been paid out.
+  --   Existing rows default to 1 (they were credited when placed); new orders start at 0
+  --   and are credited when the payment is verified.
+  -- stock_released: a cancelled order has already given back its stock and points.
+  ALTER TABLE orders ADD COLUMN IF NOT EXISTS points_credited INTEGER DEFAULT 1;
+  ALTER TABLE orders ADD COLUMN IF NOT EXISTS stock_released INTEGER DEFAULT 0;
 
   CREATE TABLE IF NOT EXISTS coupons (
     code TEXT PRIMARY KEY,
@@ -211,6 +218,15 @@ export const SCHEMA = `
     plan TEXT NOT NULL,
     status TEXT DEFAULT 'active',
     created_at TIMESTAMPTZ DEFAULT now()
+  );
+
+  CREATE INDEX IF NOT EXISTS products_category_idx ON products (category);
+
+  -- One row per browser that has visited the store (anonymous random id, no personal data)
+  CREATE TABLE IF NOT EXISTS visitors (
+    visitor_id TEXT PRIMARY KEY,
+    first_seen TIMESTAMPTZ DEFAULT now(),
+    last_seen TIMESTAMPTZ DEFAULT now()
   );
 `;
 

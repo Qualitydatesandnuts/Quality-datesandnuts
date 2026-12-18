@@ -210,7 +210,7 @@ export default function ProductDetail() {
 
         {/* details */}
         <div className="flex flex-col">
-          <p className="text-xs font-bold tracking-[0.25em] uppercase text-gold mb-3">{product.category}</p>
+          <p className="text-xs font-bold tracking-[0.25em] uppercase text-cocoa-light mb-3">{product.category}</p>
           <h1 className="font-serif text-4xl md:text-5xl font-semibold text-espresso leading-[1.1]">
             {product.name} <span className="text-cocoa-light text-2xl font-sans font-light">· {variant?.label || product.weight}</span>
           </h1>

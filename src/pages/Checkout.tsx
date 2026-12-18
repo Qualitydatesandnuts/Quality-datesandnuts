@@ -192,7 +192,7 @@ export default function Checkout() {
             <h2 id="contact-heading" className="font-serif text-xl font-semibold text-espresso mb-4">Contact</h2>
             <div className="grid sm:grid-cols-2 gap-3">
               <input required value={details.name} onChange={set('name')} placeholder="Full name *" aria-label="Full name" className={inputCls} autoComplete="name" />
-              <input required value={details.phone} onChange={set('phone')} placeholder="Phone number *" aria-label="Phone number" type="tel" pattern="[0-9+ -]{10,}" className={inputCls} autoComplete="tel" />
+              <input required value={details.phone} onChange={set('phone')} placeholder="Phone number *" aria-label="Phone number" type="tel" pattern="[0-9+ \-]{10,}" title="10-digit mobile number" className={inputCls} autoComplete="tel" />
               <input value={details.email} onChange={set('email')} placeholder="Email (for order updates)" aria-label="Email" type="email" className={`${inputCls} sm:col-span-2`} autoComplete="email" />
             </div>
           </section>

@@ -6,6 +6,7 @@ import Hero from '../components/Hero';
 import ProductCard from '../components/ProductCard';
 import Reveal from '../components/Reveal';
 import RecentlyViewed from '../components/RecentlyViewed';
+import LazyVideo from '../components/LazyVideo';
 import Seo, { SITE_URL } from '../components/Seo';
 import { api, type Product } from '../lib/api';
 import { faqs } from '../lib/faqs';
@@ -153,14 +154,11 @@ export default function Home() {
               </div>
             </div>
             <div className="relative min-h-[320px] lg:min-h-[520px]">
-              <video
+              <LazyVideo
                 src="/product/ad-vedio.mp4"
-                autoPlay
-                muted
-                loop
-                playsInline
+                poster="/product/AD-creative.jpg"
                 className="absolute inset-0 w-full h-full object-cover"
-                aria-label="Almond stuffed dates promotional video"
+                label="Almond stuffed dates promotional video"
               />
             </div>
           </div>

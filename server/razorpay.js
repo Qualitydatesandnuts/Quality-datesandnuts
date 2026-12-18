@@ -3,6 +3,9 @@ import crypto from 'node:crypto';
 // Razorpay via plain REST — no SDK needed.
 // Configure RAZORPAY_KEY_ID + RAZORPAY_KEY_SECRET to enable online payments.
 
+// Overridable so automated tests can point at a local fake instead of Razorpay
+const API_BASE = () => process.env.RAZORPAY_API_BASE || 'https://api.razorpay.com';
+
 const keyId = () => process.env.RAZORPAY_KEY_ID || '';
 const keySecret = () => process.env.RAZORPAY_KEY_SECRET || '';
 
@@ -10,7 +13,7 @@ export const razorpayEnabled = () => !!(keyId() && keySecret());
 
 export async function createRazorpayOrder(amountPaise, receipt) {
   const auth = Buffer.from(`${keyId()}:${keySecret()}`).toString('base64');
-  const res = await fetch('https://api.razorpay.com/v1/orders', {
+  const res = await fetch(`${API_BASE()}/v1/orders`, {
     method: 'POST',
     headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ amount: amountPaise, currency: 'INR', receipt }),
@@ -30,7 +33,7 @@ export function verifyRazorpaySignature(razorpayOrderId, razorpayPaymentId, sign
 // Ask Razorpay directly what happened to a payment (status, amount, order).
 export async function fetchRazorpayPayment(paymentId) {
   const auth = Buffer.from(`${keyId()}:${keySecret()}`).toString('base64');
-  const res = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, {
+  const res = await fetch(`${API_BASE()}/v1/payments/${encodeURIComponent(paymentId)}`, {
     headers: { Authorization: `Basic ${auth}` },
   });
   if (!res.ok) throw new Error(`Razorpay payment lookup failed: ${await res.text()}`);

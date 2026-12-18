@@ -109,9 +109,12 @@ export default function Shop() {
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-5 gap-y-12 sm:gap-x-8">
-          {products.map((p, i) => <ProductCard key={p.id} product={p} index={i} />)}
-        </div>
+        <>
+          <h2 className="sr-only">Products</h2>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-5 gap-y-12 sm:gap-x-8">
+            {products.map((p, i) => <ProductCard key={p.id} product={p} index={i} />)}
+          </div>
+        </>
       )}
     </div>
   );

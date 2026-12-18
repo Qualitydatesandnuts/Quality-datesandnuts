@@ -102,6 +102,8 @@ export const api = {
   login: (body: { email: string; password: string }) =>
     request<{ token: string; user: User }>('/api/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   me: () => request<{ user: User }>('/api/auth/me'),
+  visitPing: (visitorId: string) =>
+    request<{ ok: true }>('/api/visits/ping', { method: 'POST', body: JSON.stringify({ visitorId }) }),
   validateCoupon: (code: string, subtotal: number) =>
     request<{ code: string; percent: number }>('/api/coupons/validate', { method: 'POST', body: JSON.stringify({ code, subtotal }) }),
   placeOrder: (body: unknown) =>
@@ -247,6 +249,7 @@ export interface BroadcastRecipient {
 
 export const adminApi = {
   stats: () => request<AdminStats>('/api/admin/stats'),
+  visitors: () => request<{ live: number; total: number; today: number }>('/api/admin/visitors'),
   upload: (name: string, dataUrl: string) =>
     request<{ path: string }>('/api/admin/upload', { method: 'POST', body: JSON.stringify({ name, dataUrl }) }),
   createProduct: (body: unknown) => request<Product>('/api/admin/products', { method: 'POST', body: JSON.stringify(body) }),

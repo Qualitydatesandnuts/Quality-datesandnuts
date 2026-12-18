@@ -27,3 +27,6 @@ server/data/
 *.njsproj
 *.sln
 *.sw?
+
+# test run output
+tests/.tmp-data/
