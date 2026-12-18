@@ -4,11 +4,31 @@ Premium dates & nuts storefront modeled on ajfan.store functionality, with a mod
 
 ## Run it
 
+The store needs a PostgreSQL database. Put its connection string in `server/.env`:
+
+```bash
+DATABASE_URL=postgres://user:password@localhost:5432/qdn
+# PGSSL=require        # only if your provider requires SSL
+# DATA_DIR=...         # folder for uploaded images (Railway: the mounted volume)
+```
+
 ```bash
 npm install
-npm run seed   # (re)create the SQLite DB + products + sitemap/robots/llms.txt
+npm run seed   # create the tables + demo catalog + sitemap/robots/llms.txt
 npm run dev    # starts API (http://localhost:4000) + web (http://localhost:5173) together
 ```
+
+Tables are created automatically when the API starts.
+
+### Moving from the old SQLite store
+
+Earlier versions kept everything in `store.db`. To copy it into PostgreSQL once:
+
+```bash
+npm run migrate:sqlite -- path/to/store.db   # defaults to DATA_DIR/store.db
+```
+
+It copies every table in one transaction, refuses to run if PostgreSQL already has data (add `--force` to empty it and copy again), and skips reviews whose product was deleted.
 
 `npm run build` produces the production frontend in `dist/`. Deploy the frontend as static files and run `node server/index.js` behind the same domain (proxy `/api` to it).
 
@@ -18,7 +38,7 @@ npm run dev    # starts API (http://localhost:4000) + web (http://localhost:5173
 |---|---|
 | Frontend | React 19 + Vite + Tailwind v4 + Framer Motion + React Router |
 | API | Express (`server/index.js`) |
-| Database | SQLite via built-in `node:sqlite` (`server/data/store.db`) |
+| Database | PostgreSQL via `pg` (`DATABASE_URL`); uploads in `DATA_DIR/uploads` |
 | Auth | scrypt password hashing + HMAC tokens (no external deps) |
 
 ## Features

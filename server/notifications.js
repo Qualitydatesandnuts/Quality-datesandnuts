@@ -109,8 +109,8 @@ async function sendOwnerWhatsApp(phone, text) {
 
 // Alert the owner the moment an order is placed & paid.
 export async function notifyAdminNewOrder(order) {
-  const adminPhone = getSetting('admin_phone', process.env.ADMIN_WHATSAPP || '');
-  const adminEmail = getSetting('alert_email', process.env.ADMIN_EMAIL || '');
+  const adminPhone = await getSetting('admin_phone', process.env.ADMIN_WHATSAPP || '');
+  const adminEmail = await getSetting('alert_email', process.env.ADMIN_EMAIL || '');
   const items = (typeof order.items === 'string' ? JSON.parse(order.items) : order.items || [])
     .map((i) => `• ${i.name}${i.weight ? ' ' + i.weight : ''} × ${i.quantity}`).join('\n');
   const paidLabel = order.payment_status === 'paid' ? 'PAID online ✅' : (order.payment_method || '').toUpperCase();
@@ -126,7 +126,7 @@ export async function notifyAdminNewOrder(order) {
 
 export async function lowStockAlert(products) {
   if (!products.length) return;
-  const adminEmail = getSetting('alert_email', process.env.ADMIN_EMAIL || '');
+  const adminEmail = await getSetting('alert_email', process.env.ADMIN_EMAIL || '');
   const rows = products.map((p) => `<li>${p.name} ${p.weight} — <strong>${p.stock}</strong> left</li>`).join('');
   await sendEmail(adminEmail, `${SITE} — low stock alert`, `<p>These products are running low:</p><ul>${rows}</ul>`);
 }
