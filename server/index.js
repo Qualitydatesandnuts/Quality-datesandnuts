@@ -5,8 +5,11 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { db, DATA_DIR, rowToProduct, getSetting, setSetting } from './db.js';
-import { notifyOrderStatus, notifyAdminNewOrder, lowStockAlert } from './notifications.js';
-import { razorpayEnabled, createRazorpayOrder, verifyRazorpaySignature, razorpayKeyId } from './razorpay.js';
+import { notifyOrderStatus, notifyAdminNewOrder, lowStockAlert, sendOrderConfirmation } from './notifications.js';
+import {
+  razorpayEnabled, createRazorpayOrder, verifyRazorpaySignature, razorpayKeyId,
+  fetchRazorpayPayment, razorpayWebhookEnabled, verifyRazorpayWebhook,
+} from './razorpay.js';
 import { importSqliteOnFirstStart } from './sqlite-import.js';
 
 // Moving from SQLite: copy the old store.db into an empty Postgres before
@@ -52,7 +55,11 @@ const FREE_SHIPPING_ABOVE = 999;
 const SHIPPING_FEE = 49;
 
 app.use(cors());
-app.use(express.json({ limit: '15mb' })); // product images arrive as base64 data URLs
+app.use(express.json({
+  limit: '15mb', // product images arrive as base64 data URLs
+  // Razorpay webhook signatures are computed over the exact bytes received
+  verify: (req, _res, buf) => { if (req.originalUrl === '/api/payments/webhook') req.rawBody = buf; },
+}));
 app.use('/api/uploads', express.static(PRODUCT_UPLOADS_DIR, { index: false }));
 app.use('/api/uploads', express.static(LEGACY_PRODUCT_UPLOADS_DIR, { fallthrough: false, index: false }));
 app.use('/api/review-photos', express.static(REVIEW_UPLOADS_DIR, { index: false }));
@@ -256,6 +263,45 @@ const MAX_POINTS_SHARE = 0.2; // points can cover at most 20% of the subtotal
 const REFERRAL_DISCOUNT_PERCENT = 5;
 const REFERRER_BONUS_POINTS = 50;
 
+// ---------- order IDs & payment confirmation ----------
+// Order IDs look like QDN251218K7P2XM: date + 6 random characters, skipping
+// look-alikes (0/O, 1/I) so they are easy to read out over the phone.
+const ORDER_ID_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function newOrderNumber() {
+  const date = new Date().toISOString().slice(2, 10).replaceAll('-', '');
+  let rand = '';
+  for (let i = 0; i < 6; i++) rand += ORDER_ID_CHARS[crypto.randomInt(ORDER_ID_CHARS.length)];
+  return `QDN${date}${rand}`;
+}
+
+// What is wrong with a Razorpay payment for this order, if anything.
+// Returns null when it is fully paid, 'pending' when approved but not yet captured.
+function paymentProblem(payment, order, razorpayOrderId) {
+  if (!payment) return 'no payment in response';
+  if (razorpayOrderId && payment.order_id !== razorpayOrderId) return `payment belongs to ${payment.order_id}`;
+  if (payment.currency && payment.currency !== 'INR') return `currency ${payment.currency}`;
+  if (Number(payment.amount) !== Math.round(order.total * 100)) return `amount ${payment.amount} ≠ ${order.total * 100}`;
+  if (payment.status === 'authorized') return 'pending';
+  if (payment.status !== 'captured') return `status ${payment.status}`;
+  return null;
+}
+
+// Marks an order paid and sends the customer's confirmation, exactly once:
+// the browser callback, the webhook and staff approval can all race here, and
+// only the call that flips the row to 'paid' sends anything.
+async function confirmOrderPayment(orderNumber, paymentRef, { alertAdmin = true } = {}) {
+  const { rows } = await db.run(
+    `UPDATE orders SET payment_status = 'paid', payment_id = COALESCE(?, payment_id)
+     WHERE order_number = ? AND payment_status <> 'paid' RETURNING *`,
+    paymentRef || null, orderNumber
+  );
+  const order = rows[0];
+  if (!order) return false; // someone else already confirmed it
+  sendOrderConfirmation(order).catch((err) => console.error('[order confirmation]', err.message));
+  if (alertAdmin) notifyAdminNewOrder(order).catch(() => {});
+  return true;
+}
+
 app.post('/api/orders', async (req, res) => {
   const { customer, items, couponCode, paymentMethod, redeemPoints, referralCode } = req.body || {};
   if (!customer?.name || !customer?.phone || !customer?.address || !customer?.city || !customer?.pincode) {
@@ -318,7 +364,6 @@ app.post('/api/orders', async (req, res) => {
   const total = Math.max(1, subtotal - discount + shipping);
   const pointsEarned = user ? Math.floor(total / POINTS_EARN_PER_RUPEES) : 0;
 
-  const orderNumber = 'QDN' + Date.now().toString(36).toUpperCase() + crypto.randomInt(100, 999);
   // Two ways to pay, both before dispatch: Razorpay gateway, or direct UPI/bank
   // transfer to the store's own account (0% fees, verified manually by staff).
   const method = paymentMethod === 'upi-direct' ? 'upi-direct' : 'online';
@@ -327,31 +372,38 @@ app.post('/api/orders', async (req, res) => {
   // Order, stock, points and cart recovery are written together: if any step
   // fails (e.g. someone else bought the last unit meanwhile) nothing is saved.
   const OUT_OF_STOCK = Symbol('out-of-stock');
-  try {
-    await db.transaction(async (tx) => {
-      await tx.run(`INSERT INTO orders
-        (order_number, user_id, customer_name, customer_email, customer_phone, address, landmark, city, state, pincode, items, subtotal, discount, coupon_code, shipping, total, payment_method, payment_status, points_earned, points_redeemed, referral_code)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, orderNumber, user?.id ?? null, customer.name, customer.email || '', customer.phone, customer.address, customer.landmark || '', customer.city, customer.state || '', customer.pincode, JSON.stringify(priced), subtotal, discount, appliedCoupon, shipping, total, method, paymentStatus, pointsEarned, pointsRedeemed, usedReferral);
+  let orderNumber;
+  for (let attempt = 1; ; attempt++) {
+    orderNumber = newOrderNumber();
+    try {
+      await db.transaction(async (tx) => {
+        await tx.run(`INSERT INTO orders
+          (order_number, user_id, customer_name, customer_email, customer_phone, address, landmark, city, state, pincode, items, subtotal, discount, coupon_code, shipping, total, payment_method, payment_status, points_earned, points_redeemed, referral_code)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, orderNumber, user?.id ?? null, customer.name, customer.email || '', customer.phone, customer.address, customer.landmark || '', customer.city, customer.state || '', customer.pincode, JSON.stringify(priced), subtotal, discount, appliedCoupon, shipping, total, method, paymentStatus, pointsEarned, pointsRedeemed, usedReferral);
 
-      for (const i of priced) {
-        const { changes } = await tx.run('UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?', i.quantity, i.id, i.quantity);
-        if (changes === 0) throw Object.assign(new Error(`${i.name} just went out of stock`), { code: OUT_OF_STOCK });
-      }
+        for (const i of priced) {
+          const { changes } = await tx.run('UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?', i.quantity, i.id, i.quantity);
+          if (changes === 0) throw Object.assign(new Error(`${i.name} just went out of stock`), { code: OUT_OF_STOCK });
+        }
 
-      // Loyalty ledger + referral bonus
-      if (user) {
-        await tx.run('UPDATE users SET points = points - ? + ? WHERE id = ?', pointsRedeemed, pointsEarned, user.id);
-      }
-      if (usedReferral) {
-        await tx.run('UPDATE users SET points = points + ? WHERE referral_code = ?', REFERRER_BONUS_POINTS, usedReferral);
-      }
+        // Loyalty ledger + referral bonus
+        if (user) {
+          await tx.run('UPDATE users SET points = points - ? + ? WHERE id = ?', pointsRedeemed, pointsEarned, user.id);
+        }
+        if (usedReferral) {
+          await tx.run('UPDATE users SET points = points + ? WHERE referral_code = ?', REFERRER_BONUS_POINTS, usedReferral);
+        }
 
-      // This cart made it through — clear any abandoned-cart record
-      await tx.run('UPDATE abandoned_carts SET recovered = 1 WHERE phone = ?', customer.phone);
-    });
-  } catch (err) {
-    if (err.code === OUT_OF_STOCK) return res.status(400).json({ error: err.message });
-    throw err;
+        // This cart made it through — clear any abandoned-cart record
+        await tx.run('UPDATE abandoned_carts SET recovered = 1 WHERE phone = ?', customer.phone);
+      });
+      break;
+    } catch (err) {
+      if (err.code === OUT_OF_STOCK) return res.status(400).json({ error: err.message });
+      // Order ID already taken (vanishingly rare) — roll back and try a fresh one
+      if (err.code === '23505' && String(err.constraint || '').includes('order_number') && attempt < 5) continue;
+      throw err;
+    }
   }
 
   // For online payment, hand back a Razorpay order for the frontend widget
@@ -399,17 +451,74 @@ app.post('/api/payments/upi-claim', async (req, res) => {
   res.json({ ok: true, status: 'claimed' });
 });
 
+// Browser callback after the Razorpay checkout succeeds. The order is only
+// confirmed once the payment is proven genuine (signature) AND Razorpay itself
+// reports the full amount as captured for this order.
 app.post('/api/payments/verify', async (req, res) => {
   const { orderNumber, razorpayOrderId, razorpayPaymentId, razorpaySignature } = req.body || {};
-  const order = await db.get('SELECT * FROM orders WHERE order_number = ?', orderNumber);
-  if (!order || order.payment_id !== razorpayOrderId) return res.status(400).json({ error: 'Order mismatch' });
+  const order = await db.get('SELECT * FROM orders WHERE order_number = ?', String(orderNumber || '').toUpperCase());
+  if (!order) return res.status(404).json({ error: 'Order not found' });
+  if (order.payment_status === 'paid') return res.json({ ok: true, status: 'paid', orderNumber: order.order_number });
+  if (order.payment_id !== razorpayOrderId) return res.status(400).json({ error: 'Order mismatch' });
   if (!verifyRazorpaySignature(razorpayOrderId, razorpayPaymentId, razorpaySignature)) {
     return res.status(400).json({ error: 'Payment signature verification failed' });
   }
-  await db.run("UPDATE orders SET payment_status = 'paid', payment_id = ? WHERE order_number = ?", razorpayPaymentId, orderNumber);
-  const paidOrder = { ...order, payment_status: 'paid' };
-  notifyOrderStatus(paidOrder, 'confirmed').catch(() => {});
-  notifyAdminNewOrder(paidOrder).catch(() => {}); // alert the store owner
+
+  let payment;
+  try {
+    payment = await fetchRazorpayPayment(razorpayPaymentId);
+  } catch (err) {
+    console.error('[razorpay verify]', err.message);
+    return res.status(502).json({ error: 'Could not confirm the payment with Razorpay. If money was deducted, your order will be confirmed automatically.' });
+  }
+  const problem = paymentProblem(payment, order, razorpayOrderId);
+  if (problem === 'pending') {
+    // Bank approved but Razorpay hasn't captured yet — the webhook confirms it shortly
+    return res.json({ ok: true, status: 'processing', orderNumber: order.order_number });
+  }
+  if (problem) {
+    console.error(`[razorpay verify] ${order.order_number}: ${problem}`);
+    return res.status(400).json({ error: 'Payment could not be verified' });
+  }
+
+  await confirmOrderPayment(order.order_number, razorpayPaymentId);
+  res.json({ ok: true, status: 'paid', orderNumber: order.order_number });
+});
+
+// Server-to-server confirmation from Razorpay. Catches payments where the
+// customer closed the browser before the verify call above could run.
+// Set up in Razorpay Dashboard → Settings → Webhooks:
+//   URL  https://<your-domain>/api/payments/webhook
+//   events  payment.captured, order.paid
+//   secret  same value as RAZORPAY_WEBHOOK_SECRET
+app.post('/api/payments/webhook', async (req, res) => {
+  if (!razorpayWebhookEnabled()) return res.status(503).json({ error: 'Webhook not configured' });
+  if (!verifyRazorpayWebhook(req.rawBody, req.get('x-razorpay-signature'))) {
+    return res.status(400).json({ error: 'Invalid signature' });
+  }
+  const { event, payload } = req.body || {};
+  if (event !== 'payment.captured' && event !== 'order.paid') return res.json({ ok: true, ignored: event });
+
+  const payment = payload?.payment?.entity;
+  const rzpOrder = payload?.order?.entity;
+  const rzpOrderId = payment?.order_id || rzpOrder?.id;
+  // Unpaid orders store the Razorpay order id, paid ones the payment id; the
+  // receipt on the Razorpay order is our own order number.
+  const order = (rzpOrderId && await db.get('SELECT * FROM orders WHERE payment_id = ?', rzpOrderId))
+    || (payment?.id && await db.get('SELECT * FROM orders WHERE payment_id = ?', payment.id))
+    || (rzpOrder?.receipt && await db.get('SELECT * FROM orders WHERE order_number = ?', rzpOrder.receipt));
+  if (!order) {
+    console.error(`[razorpay webhook] no order for ${rzpOrderId || rzpOrder?.receipt}`);
+    return res.json({ ok: true }); // 200 so Razorpay doesn't keep retrying an unknown order
+  }
+  if (order.payment_status === 'paid') return res.json({ ok: true });
+
+  const problem = paymentProblem(payment, order, rzpOrderId);
+  if (problem) {
+    console.error(`[razorpay webhook] ${order.order_number}: ${problem}`);
+    return res.json({ ok: true });
+  }
+  await confirmOrderPayment(order.order_number, payment.id);
   res.json({ ok: true });
 });
 
@@ -704,9 +813,7 @@ app.patch('/api/admin/orders/:id', requireStaff, async (req, res) => {
   }
   if (req.body?.paymentStatus === 'paid' && order.payment_status !== 'paid') {
     // Staff verified a direct UPI / bank transfer against the bank statement
-    await db.run("UPDATE orders SET payment_status = 'paid' WHERE id = ?", req.params.id);
-    const fresh = await db.get('SELECT * FROM orders WHERE id = ?', req.params.id);
-    notifyOrderStatus(fresh, 'confirmed').catch(() => {});
+    await confirmOrderPayment(order.order_number, null, { alertAdmin: false });
   }
   if (status) {
     if (!ORDER_STATUSES.includes(status)) return res.status(400).json({ error: `status must be one of ${ORDER_STATUSES.join(', ')}` });

@@ -86,6 +86,52 @@ export async function notifyOrderStatus(order, status = order.status) {
   }
 }
 
+const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const rupees = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
+
+// Sent once, the moment a payment is verified: the customer's order
+// confirmation with their order ID, what they bought and how to track it.
+export async function sendOrderConfirmation(order) {
+  const siteUrl = process.env.SITE_URL || 'https://qualitydatesandnuts.com';
+  const trackUrl = `${siteUrl}/track-order`;
+  const firstName = (order.customer_name || '').split(' ')[0] || 'there';
+  const items = typeof order.items === 'string' ? JSON.parse(order.items) : order.items || [];
+  const itemLines = items.map((i) => `• ${i.name}${i.weight ? ' ' + i.weight : ''} × ${i.quantity}`).join('\n');
+
+  const text = [
+    `Hi ${firstName}! ✅ Payment received — your order is confirmed.`,
+    '',
+    `🧾 Order ID: ${order.order_number}`,
+    itemLines,
+    `💰 Total paid: ${rupees(order.total)}`,
+    '',
+    `We'll message you when it ships. Track anytime at ${trackUrl} with your order ID and phone number.`,
+    `— ${SITE}`,
+  ].join('\n');
+  await sendWhatsApp(order.customer_phone, text);
+
+  if (order.customer_email) {
+    const rows = items.map((i) => `<tr><td style="padding:6px 0">${escapeHtml(i.name)}${i.weight ? ' ' + escapeHtml(i.weight) : ''} × ${Number(i.quantity)}</td><td style="padding:6px 0;text-align:right">${rupees(i.price * i.quantity)}</td></tr>`).join('');
+    const html = `
+<div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:auto;color:#2b1a10">
+  <h2 style="margin:0 0 8px">Your order is confirmed 🎉</h2>
+  <p>Hi ${escapeHtml(firstName)}, we've received your payment and your order is being prepared.</p>
+  <p style="font-size:18px;background:#faf6ef;border:1px solid #e8dccb;border-radius:12px;padding:12px 16px;display:inline-block">
+    Order ID: <strong style="font-family:monospace">${escapeHtml(order.order_number)}</strong>
+  </p>
+  <table style="width:100%;border-collapse:collapse;margin-top:12px">${rows}
+    ${order.discount ? `<tr><td style="padding:6px 0">Discount</td><td style="padding:6px 0;text-align:right">−${rupees(order.discount)}</td></tr>` : ''}
+    <tr><td style="padding:6px 0">Shipping</td><td style="padding:6px 0;text-align:right">${order.shipping ? rupees(order.shipping) : 'Free'}</td></tr>
+    <tr><td style="padding:8px 0;border-top:1px solid #e8dccb"><strong>Total paid</strong></td><td style="padding:8px 0;border-top:1px solid #e8dccb;text-align:right"><strong>${rupees(order.total)}</strong></td></tr>
+  </table>
+  <p style="margin-top:16px">Delivering to: ${escapeHtml(order.address)}${order.landmark ? ', ' + escapeHtml(order.landmark) : ''}, ${escapeHtml(order.city)}${order.state ? ', ' + escapeHtml(order.state) : ''} - ${escapeHtml(order.pincode)}</p>
+  <p><a href="${trackUrl}" style="color:#8b5e3c">Track your order</a> with your order ID and phone number.</p>
+  <p style="color:#8b7765;font-size:13px">— ${SITE}</p>
+</div>`;
+    await sendEmail(order.customer_email, `Order confirmed — ${order.order_number} | ${SITE}`, html);
+  }
+}
+
 // Send a WhatsApp to the STORE OWNER. Two ways, easiest first:
 //  1. CallMeBot (free, 2-min setup) — set CALLMEBOT_APIKEY.
 //  2. Meta WhatsApp Business Cloud API — set WHATSAPP_TOKEN + WHATSAPP_PHONE_ID.

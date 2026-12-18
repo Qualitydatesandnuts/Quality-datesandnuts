@@ -112,7 +112,7 @@ export const api = {
       estimatedDelivery: string;
     }>('/api/orders', { method: 'POST', body: JSON.stringify(body) }),
   verifyPayment: (body: { orderNumber: string; razorpayOrderId: string; razorpayPaymentId: string; razorpaySignature: string }) =>
-    request<{ ok: true }>('/api/payments/verify', { method: 'POST', body: JSON.stringify(body) }),
+    request<{ ok: true; status: 'paid' | 'processing'; orderNumber: string }>('/api/payments/verify', { method: 'POST', body: JSON.stringify(body) }),
   paymentsConfig: () =>
     request<{ enabled: boolean; keyId: string; directUpi: boolean; upiId: string; manualNote: string }>('/api/payments/config'),
   upiClaim: (orderNumber: string, phone: string, utr: string) =>

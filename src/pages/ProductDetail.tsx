@@ -183,9 +183,9 @@ export default function ProductDetail() {
             initial={{ opacity: 0.4, scale: 0.98 }}
             animate={{ opacity: 1, scale: 1 }}
             transition={{ duration: 0.35 }}
-            className="w-full aspect-[4/5] rounded-[2rem] overflow-hidden bg-cream-dark shadow-xl shadow-espresso/10 relative"
+            className="w-full max-w-sm sm:max-w-md mx-auto lg:mx-0 aspect-square rounded-[2rem] overflow-hidden bg-cream-dark shadow-xl shadow-espresso/10 relative"
           >
-            <img src={product.images[activeImage] || product.image} alt={`${product.name} ${product.weight}`} className="w-full h-full object-cover" />
+            <img src={product.images[activeImage] || product.image} alt={`${product.name} ${product.weight}`} className="absolute inset-0 w-full h-full object-cover object-center" />
             {product.badge && (
               <span className="absolute top-5 left-5 bg-espresso/90 backdrop-blur text-goldlight text-xs font-bold tracking-widest uppercase px-4 py-2 rounded-full">
                 {product.badge}
@@ -193,7 +193,7 @@ export default function ProductDetail() {
             )}
           </motion.div>
           {product.images.length > 1 && (
-            <div className="flex gap-3 mt-4">
+            <div className="flex gap-3 mt-4 max-w-sm sm:max-w-md mx-auto lg:mx-0">
               {product.images.map((img, i) => (
                 <button
                   key={img}
@@ -212,7 +212,7 @@ export default function ProductDetail() {
         <div className="flex flex-col">
           <p className="text-xs font-bold tracking-[0.25em] uppercase text-gold mb-3">{product.category}</p>
           <h1 className="font-serif text-4xl md:text-5xl font-semibold text-espresso leading-[1.1]">
-            {product.name} <span className="text-cocoa-light text-2xl font-sans font-light">· {product.weight}</span>
+            {product.name} <span className="text-cocoa-light text-2xl font-sans font-light">· {variant?.label || product.weight}</span>
           </h1>
 
           <div className="flex items-center gap-2 mt-4 text-sm">

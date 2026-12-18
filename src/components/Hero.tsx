@@ -380,7 +380,7 @@ export default function Hero() {
           </h1>
 
           <p className="mt-7 text-lg md:text-xl text-[#FAF6EF]/85 leading-relaxed font-light max-w-lg">
-            Hand-picked dates, crunchy nuts and sun-kissed dry fruits — no added sugar, no shortcuts. Just nature at its finest.
+            Nature’s finest dates, wholesome nuts and delicious dry fruits, thoughtfully selected for every bite.
           </p>
 
           <div className="mt-10 flex flex-wrap items-center gap-4">

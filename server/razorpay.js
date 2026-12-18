@@ -27,4 +27,24 @@ export function verifyRazorpaySignature(razorpayOrderId, razorpayPaymentId, sign
   return expected.length === signature?.length && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature));
 }
 
+// Ask Razorpay directly what happened to a payment (status, amount, order).
+export async function fetchRazorpayPayment(paymentId) {
+  const auth = Buffer.from(`${keyId()}:${keySecret()}`).toString('base64');
+  const res = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, {
+    headers: { Authorization: `Basic ${auth}` },
+  });
+  if (!res.ok) throw new Error(`Razorpay payment lookup failed: ${await res.text()}`);
+  return res.json(); // { id, order_id, amount, status: created|authorized|captured|refunded|failed, ... }
+}
+
+// Webhooks are signed with the webhook secret set in the Razorpay dashboard
+// (Settings → Webhooks), which is different from the API key secret.
+export const razorpayWebhookEnabled = () => !!process.env.RAZORPAY_WEBHOOK_SECRET;
+
+export function verifyRazorpayWebhook(rawBody, signature) {
+  if (!rawBody || !signature) return false;
+  const expected = crypto.createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET || '').update(rawBody).digest('hex');
+  return expected.length === signature.length && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature));
+}
+
 export const razorpayKeyId = keyId;

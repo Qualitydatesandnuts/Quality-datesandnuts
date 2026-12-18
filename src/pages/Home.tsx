@@ -10,13 +10,14 @@ import Seo, { SITE_URL } from '../components/Seo';
 import { api, type Product } from '../lib/api';
 import { faqs } from '../lib/faqs';
 
+// Category photos live in public/categories/ (square images, shown cropped to fill)
 const categories = [
-  { name: 'Dates', emoji: '🌴', blurb: 'Safawi · Medjoul · Ajwa' },
-  { name: 'Stuffed Dates', emoji: '😋', blurb: 'Our signature delicacy' },
-  { name: 'Nuts', emoji: '🌰', blurb: 'Almonds · Cashews · Pista' },
-  { name: 'Dry Fruits', emoji: '🍇', blurb: 'Figs · Raisins · Apricots' },
-  { name: 'Seeds', emoji: '🌱', blurb: 'Pumpkin · Chia' },
-  { name: 'Gifting', emoji: '🎁', blurb: 'Hampers & gift boxes' },
+  { name: 'Dates', image: 'dates.png' },
+  { name: 'Stuffed Dates', image: 'stuffed-dates.png' },
+  { name: 'Nuts', image: 'nuts.png' },
+  { name: 'Dry Fruits', image: 'dry-fruits.webp' },
+  { name: 'Seeds', image: 'seeds.webp' },
+  { name: 'Gifting', image: 'gifting.webp' },
 ];
 
 const testimonials = [
@@ -84,7 +85,7 @@ export default function Home() {
       <Hero />
 
       {/* categories */}
-      <section className="py-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto" aria-labelledby="categories-heading">
+      <section className="hidden lg:block py-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto" aria-labelledby="categories-heading">
         <Reveal>
           <h2 id="categories-heading" className="font-serif text-3xl md:text-4xl font-semibold text-espresso text-center">Shop by Category</h2>
           <p className="text-cocoa-light text-center mt-3">From everyday snacking to royal gifting</p>
@@ -94,11 +95,20 @@ export default function Home() {
             <Reveal key={c.name} delay={i * 0.05}>
               <Link
                 to={`/shop?category=${encodeURIComponent(c.name)}`}
-                className="group flex flex-col items-center text-center bg-white rounded-3xl p-6 border border-espresso/5 hover:border-gold/40 hover:shadow-xl hover:shadow-gold/10 transition-all hover:-translate-y-1"
+                className="group flex flex-col items-center text-center bg-white rounded-3xl p-3 sm:p-4 border border-espresso/5 hover:border-gold/40 hover:shadow-xl hover:shadow-gold/10 transition-all hover:-translate-y-1"
               >
-                <span className="text-4xl mb-3 group-hover:scale-110 transition-transform" aria-hidden="true">{c.emoji}</span>
-                <span className="font-serif font-semibold text-espresso">{c.name}</span>
-                <span className="text-[11px] text-cocoa-light mt-1">{c.blurb}</span>
+                <span className="block w-full aspect-square rounded-2xl overflow-hidden bg-cream-dark">
+                  <img
+                    src={`/categories/${c.image}`}
+                    alt=""
+                    width={400}
+                    height={400}
+                    loading="lazy"
+                    decoding="async"
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                  />
+                </span>
+                <span className="font-serif font-semibold text-espresso mt-3 sm:mt-4 mb-1">{c.name}</span>
               </Link>
             </Reveal>
           ))}
