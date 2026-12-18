@@ -372,7 +372,7 @@ export default function Hero() {
             transition={{ delay: 0.5 }}
             className="inline-flex items-center gap-2 text-goldlight text-xs font-bold tracking-[0.25em] uppercase mb-6 bg-black/30 backdrop-blur px-4 py-2 rounded-full"
           >
-            <Star className="w-3.5 h-3.5 fill-goldlight" aria-hidden="true" /> Premium · Farm Fresh · Since Day One
+            <Star className="w-3.5 h-3.5 fill-goldlight" aria-hidden="true" /> Premium · Farm Fresh · PURE GOODNESS
           </motion.p>
 
           <h1 className="font-serif text-5xl md:text-7xl font-semibold tracking-tight text-[#FAF6EF] leading-[1.05]">
