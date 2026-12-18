@@ -37,7 +37,7 @@ for (const [from, to] of LEGACY_UPLOAD_PREFIXES) {
 }
 
 const app = express();
-const PORT = process.env.API_PORT || 4000;
+const PORT = process.env.PORT || 4000;
 const SECRET = process.env.JWT_SECRET || 'qdn-dev-secret-change-in-production';
 const FREE_SHIPPING_ABOVE = 999;
 const SHIPPING_FEE = 49;
@@ -922,4 +922,26 @@ app.get('/api/admin/export/customers.csv', requireStaff, (_req, res) => {
 
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
 
-app.listen(PORT, () => console.log(`Quality Dates & Nuts API running on http://localhost:${PORT}`));
+
+const DIST_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  'dist'
+);
+
+// Serve React production build
+app.use(express.static(DIST_DIR));
+
+// React Router fallback
+app.get(/.*/, (req, res, next) => {
+  if (req.path.startsWith('/api/')) {
+    return next();
+  }
+
+  res.sendFile(path.join(DIST_DIR, 'index.html'));
+});
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Quality Dates & Nuts running on port ${PORT}`);
+});
+

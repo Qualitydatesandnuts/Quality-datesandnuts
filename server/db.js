@@ -1,13 +1,22 @@
+
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(__dirname, 'data');
-if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
-export const db = new DatabaseSync(path.join(DATA_DIR, 'store.db'));
+// Railway persistent storage
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+
+if (!fs.existsSync(DATA_DIR)) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+export const db = new DatabaseSync(
+  path.join(DATA_DIR, 'store.db')
+);
+
 
 db.exec(`
   PRAGMA journal_mode = WAL;
