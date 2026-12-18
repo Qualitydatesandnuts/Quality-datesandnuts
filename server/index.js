@@ -940,6 +940,9 @@ app.use('/api', (err, _req, res, _next) => {
   if (PG_BAD_INPUT.has(err?.code)) return res.status(400).json({ error: 'Invalid value in request' });
   if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'Request is too large' });
   if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON body' });
+  // Client errors raised by Express itself (missing upload 404, blocked path 403, ...)
+  const status = err?.status ?? err?.statusCode;
+  if (status >= 400 && status < 500) return res.status(status).json({ error: status === 404 ? 'Not found' : 'Request not allowed' });
   console.error('[api]', err);
   res.status(500).json({ error: 'Something went wrong — please try again' });
 });
