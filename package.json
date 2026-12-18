@@ -11,7 +11,8 @@
     "seed": "node server/seed.js",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "migrate:sqlite": "node --env-file-if-exists=server/.env server/migrate-sqlite-to-postgres.js"
   },
   "dependencies": {
     "cors": "^2.8.6",
@@ -19,6 +20,7 @@
     "framer-motion": "^12.42.0",
     "lucide-react": "^1.22.0",
     "nodemailer": "^9.0.3",
+    "pg": "^8.23.1",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "react-router-dom": "^7.18.1"
