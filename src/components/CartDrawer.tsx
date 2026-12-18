@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Plus, Minus, Trash2, ShoppingBag, Truck } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -14,6 +15,16 @@ export default function CartDrawer() {
     setIsCartOpen(false);
     navigate('/checkout');
   };
+
+  // Keyboard: Escape closes; focus moves into the drawer when it opens
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!isCartOpen) return;
+    panel.current?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setIsCartOpen(false); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [isCartOpen, setIsCartOpen]);
 
   return (
     <AnimatePresence>
@@ -32,8 +43,12 @@ export default function CartDrawer() {
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
             transition={{ type: 'spring', damping: 30, stiffness: 300 }}
-            className="fixed top-0 right-0 h-full w-full sm:w-[440px] bg-cream z-[95] shadow-2xl flex flex-col"
+            className="fixed top-0 right-0 h-full w-full sm:w-[440px] bg-cream z-[95] shadow-2xl flex flex-col outline-none"
+            role="dialog"
+            aria-modal="true"
             aria-label="Shopping cart"
+            tabIndex={-1}
+            ref={panel}
           >
             <div className="flex items-center justify-between px-6 py-5 border-b border-espresso/10">
               <h2 className="font-serif text-xl font-bold text-espresso">Your Cart</h2>

@@ -5,8 +5,11 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { db, DATA_DIR, rowToProduct, getSetting, setSetting } from './db.js';
-import { notifyOrderStatus, notifyAdminNewOrder, lowStockAlert } from './notifications.js';
-import { razorpayEnabled, createRazorpayOrder, verifyRazorpaySignature, razorpayKeyId } from './razorpay.js';
+import { notifyOrderStatus, notifyAdminNewOrder, lowStockAlert, sendOrderConfirmation } from './notifications.js';
+import {
+  razorpayEnabled, createRazorpayOrder, verifyRazorpaySignature, razorpayKeyId,
+  fetchRazorpayPayment, razorpayWebhookEnabled, verifyRazorpayWebhook,
+} from './razorpay.js';
 import { importSqliteOnFirstStart } from './sqlite-import.js';
 
 // Moving from SQLite: copy the old store.db into an empty Postgres before
@@ -47,16 +50,54 @@ for (const [from, to] of LEGACY_UPLOAD_PREFIXES) {
 
 const app = express();
 const PORT = process.env.PORT || 4000;
-const SECRET = process.env.JWT_SECRET || 'qdn-dev-secret-change-in-production';
+// Signs login tokens. Never fall back to a value written in the code (anyone
+// could forge an admin login with it): use JWT_SECRET, or a random secret
+// generated once and kept in the database.
+let SECRET = process.env.JWT_SECRET;
+if (!SECRET) {
+  SECRET = await getSetting('jwt_secret');
+  if (!SECRET) {
+    SECRET = crypto.randomBytes(32).toString('hex');
+    await setSetting('jwt_secret', SECRET);
+    console.warn('JWT_SECRET is not set — generated a random signing secret and saved it in the database. Existing logins must sign in again once.');
+  }
+}
 const FREE_SHIPPING_ABOVE = 999;
 const SHIPPING_FEE = 49;
 
 app.use(cors());
-app.use(express.json({ limit: '15mb' })); // product images arrive as base64 data URLs
-app.use('/api/uploads', express.static(PRODUCT_UPLOADS_DIR, { index: false }));
-app.use('/api/uploads', express.static(LEGACY_PRODUCT_UPLOADS_DIR, { fallthrough: false, index: false }));
-app.use('/api/review-photos', express.static(REVIEW_UPLOADS_DIR, { index: false }));
-app.use('/api/review-photos', express.static(LEGACY_REVIEW_UPLOADS_DIR, { fallthrough: false, index: false }));
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'X-Frame-Options': 'SAMEORIGIN',
+  });
+  next();
+});
+app.use(express.json({
+  limit: '15mb', // product images arrive as base64 data URLs
+  // Razorpay webhook signatures are computed over the exact bytes received
+  verify: (req, _res, buf) => { if (req.originalUrl === '/api/payments/webhook') req.rawBody = buf; },
+}));
+// Uploaded files are images only: forbid scripts in them (an uploaded SVG could
+// otherwise run JavaScript on the store's own domain).
+const uploadOpts = (extra = {}) => ({
+  index: false,
+  ...extra,
+  setHeaders: (res) => res.set('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"),
+});
+app.use('/api/uploads', express.static(PRODUCT_UPLOADS_DIR, uploadOpts()));
+app.use('/api/uploads', express.static(LEGACY_PRODUCT_UPLOADS_DIR, uploadOpts({ fallthrough: false })));
+app.use('/api/review-photos', express.static(REVIEW_UPLOADS_DIR, uploadOpts()));
+app.use('/api/review-photos', express.static(LEGACY_REVIEW_UPLOADS_DIR, uploadOpts({ fallthrough: false })));
+
+// ---------- input helpers ----------
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const digitsOf = (v) => String(v ?? '').replace(/\D/g, '');
+// Phones are stored as typed ("+91 98765 43210"); compare on the last 10 digits
+const PHONE_MATCH_SQL = "right(regexp_replace(customer_phone, '\\D', '', 'g'), 10) = right(?, 10)";
+const validPhone = (v) => { const d = digitsOf(v); return d.length >= 10 && d.length <= 13; };
 
 // ---------- auth helpers (scrypt + HMAC token, no extra deps) ----------
 function hashPassword(password) {
@@ -65,9 +106,11 @@ function hashPassword(password) {
   return `${salt}:${hash}`;
 }
 function verifyPassword(password, stored) {
+  if (typeof password !== 'string' || typeof stored !== 'string') return false;
   const [salt, hash] = stored.split(':');
+  if (!salt || !hash) return false;
   const check = crypto.scryptSync(password, salt, 64).toString('hex');
-  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(check, 'hex'));
+  return hash.length === check.length && crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(check, 'hex'));
 }
 function signToken(userId) {
   const payload = `${userId}.${Date.now() + 1000 * 60 * 60 * 24 * 30}`; // 30 days
@@ -117,7 +160,8 @@ async function ensureReferralCode(userId) {
 // Bootstrap a default admin account on first run (change the password immediately)
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@qualitydatesandnuts.com';
 if (!await db.get("SELECT id FROM users WHERE role = 'admin'")) {
-  const pw = process.env.ADMIN_PASSWORD || 'admin123';
+  // No guessable default: use ADMIN_PASSWORD, or a random one printed once below
+  const pw = process.env.ADMIN_PASSWORD || crypto.randomBytes(9).toString('base64url');
   await db.run('INSERT INTO users (name, email, phone, password_hash, role) VALUES (?, ?, ?, ?, ?) ON CONFLICT (email) DO NOTHING', 'Store Admin', ADMIN_EMAIL, '', hashPassword(pw), 'admin');
   console.log(`Bootstrapped admin account: ${ADMIN_EMAIL} / ${pw}`);
 }
@@ -220,17 +264,42 @@ app.post('/api/reviews', async (req, res) => {
 app.post('/api/auth/register', async (req, res) => {
   const { name, email, phone, password } = req.body || {};
   if (!name || !email || !password) return res.status(400).json({ error: 'Name, email and password are required' });
-  if (String(password).length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
-  const existing = await db.get('SELECT id FROM users WHERE email = ?', String(email).toLowerCase());
+  if (typeof password !== 'string' || password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  if (!EMAIL_RE.test(String(email).trim())) return res.status(400).json({ error: 'Please enter a valid email address' });
+  const cleanName = String(name).trim().slice(0, 80);
+  const cleanEmail = String(email).trim().toLowerCase();
+  const existing = await db.get('SELECT id FROM users WHERE email = ?', cleanEmail);
   if (existing) return res.status(409).json({ error: 'An account with this email already exists' });
-  const { id } = await db.get('INSERT INTO users (name, email, phone, password_hash) VALUES (?, ?, ?, ?) RETURNING id', name, String(email).toLowerCase(), phone || '', hashPassword(password));
-  res.json({ token: signToken(id), user: { id, name, email: String(email).toLowerCase(), phone: phone || '' } });
+  const cleanPhone = String(phone || '').trim().slice(0, 20);
+  const { id } = await db.get('INSERT INTO users (name, email, phone, password_hash) VALUES (?, ?, ?, ?) RETURNING id', cleanName, cleanEmail, cleanPhone, hashPassword(password));
+  res.json({ token: signToken(id), user: { id, name: cleanName, email: cleanEmail, phone: cleanPhone } });
 });
+
+// Brute-force protection: 10 wrong passwords for the same email from the same
+// address locks that pair out for 15 minutes. Other accounts are unaffected.
+const LOGIN_MAX_FAILS = 10;
+const LOGIN_LOCK_MS = 15 * 60_000;
+const loginFails = new Map(); // `${ip}|${email}` -> { count, first }
+setInterval(() => {
+  const cutoff = Date.now() - LOGIN_LOCK_MS;
+  for (const [k, v] of loginFails) if (v.first < cutoff) loginFails.delete(k);
+}, 60_000).unref();
 
 app.post('/api/auth/login', async (req, res) => {
   const { email, password } = req.body || {};
-  const user = await db.get('SELECT * FROM users WHERE email = ?', String(email || '').toLowerCase());
-  if (!user || !verifyPassword(password || '', user.password_hash)) return res.status(401).json({ error: 'Invalid email or password' });
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const key = `${req.ip}|${cleanEmail}`;
+  const fails = loginFails.get(key);
+  if (fails && fails.count >= LOGIN_MAX_FAILS && Date.now() - fails.first < LOGIN_LOCK_MS) {
+    return res.status(429).json({ error: 'Too many failed attempts. Please wait 15 minutes and try again.' });
+  }
+  const user = await db.get('SELECT * FROM users WHERE email = ?', cleanEmail);
+  if (!user || !verifyPassword(password, user.password_hash)) {
+    if (!fails || Date.now() - fails.first >= LOGIN_LOCK_MS) loginFails.set(key, { count: 1, first: Date.now() });
+    else fails.count += 1;
+    return res.status(401).json({ error: 'Invalid email or password' });
+  }
+  loginFails.delete(key);
   res.json({ token: signToken(user.id), user: { id: user.id, name: user.name, email: user.email, phone: user.phone, role: user.role } });
 });
 
@@ -256,12 +325,106 @@ const MAX_POINTS_SHARE = 0.2; // points can cover at most 20% of the subtotal
 const REFERRAL_DISCOUNT_PERCENT = 5;
 const REFERRER_BONUS_POINTS = 50;
 
+// Customers identify their order by order ID + the phone they ordered with,
+// however they type it (+91, spaces, dashes).
+async function findOrderForCustomer(orderNumber, phone) {
+  const digits = digitsOf(phone);
+  if (digits.length < 10) return null;
+  return db.get(`SELECT * FROM orders WHERE order_number = ? AND ${PHONE_MATCH_SQL}`, String(orderNumber || '').trim().toUpperCase(), digits);
+}
+
+// ---------- order IDs & payment confirmation ----------
+// Order IDs look like QDN251218K7P2XM: date + 6 random characters, skipping
+// look-alikes (0/O, 1/I) so they are easy to read out over the phone.
+const ORDER_ID_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function newOrderNumber() {
+  const date = new Date().toISOString().slice(2, 10).replaceAll('-', '');
+  let rand = '';
+  for (let i = 0; i < 6; i++) rand += ORDER_ID_CHARS[crypto.randomInt(ORDER_ID_CHARS.length)];
+  return `QDN${date}${rand}`;
+}
+
+// What is wrong with a Razorpay payment for this order, if anything.
+// Returns null when it is fully paid, 'pending' when approved but not yet captured.
+function paymentProblem(payment, order, razorpayOrderId) {
+  if (!payment) return 'no payment in response';
+  if (razorpayOrderId && payment.order_id !== razorpayOrderId) return `payment belongs to ${payment.order_id}`;
+  if (payment.currency && payment.currency !== 'INR') return `currency ${payment.currency}`;
+  if (Number(payment.amount) !== Math.round(order.total * 100)) return `amount ${payment.amount} ≠ ${order.total * 100}`;
+  if (payment.status === 'authorized') return 'pending';
+  if (payment.status !== 'captured') return `status ${payment.status}`;
+  return null;
+}
+
+// Marks an order paid and sends the customer's confirmation, exactly once:
+// the browser callback, the webhook and staff approval can all race here, and
+// only the call that flips the row to 'paid' sends anything.
+// Loyalty points and the referrer's bonus are paid out here too, once the
+// money is in, rather than when the (possibly never-paid) order was placed.
+async function confirmOrderPayment(orderNumber, paymentRef, { alertAdmin = true } = {}) {
+  const order = await db.transaction(async (tx) => {
+    const { rows } = await tx.run(
+      `UPDATE orders SET payment_status = 'paid', payment_id = COALESCE(?, payment_id)
+       WHERE order_number = ? AND payment_status <> 'paid' AND status <> 'cancelled' RETURNING *`,
+      paymentRef || null, orderNumber
+    );
+    const paid = rows[0];
+    if (!paid) return null; // already confirmed (or cancelled) by someone else
+    if (!paid.points_credited) {
+      if (paid.user_id && paid.points_earned) {
+        await tx.run('UPDATE users SET points = points + ? WHERE id = ?', paid.points_earned, paid.user_id);
+      }
+      if (paid.referral_code) {
+        await tx.run('UPDATE users SET points = points + ? WHERE referral_code = ?', REFERRER_BONUS_POINTS, paid.referral_code);
+      }
+      await tx.run('UPDATE orders SET points_credited = 1 WHERE id = ?', paid.id);
+    }
+    return paid;
+  });
+  if (!order) return false;
+  sendOrderConfirmation(order).catch((err) => console.error('[order confirmation]', err.message));
+  if (alertAdmin) notifyAdminNewOrder(order).catch(() => {});
+  return true;
+}
+
+// Cancelling an order gives back what it held, exactly once: its stock, the
+// points the customer redeemed on it, and any points it already paid out.
+async function releaseCancelledOrder(orderId) {
+  await db.transaction(async (tx) => {
+    const { rows } = await tx.run(
+      'UPDATE orders SET stock_released = 1 WHERE id = ? AND stock_released = 0 RETURNING *', orderId
+    );
+    const o = rows[0];
+    if (!o) return; // already released
+    for (const i of JSON.parse(o.items)) {
+      await tx.run('UPDATE products SET stock = stock + ? WHERE id = ?', i.quantity, i.id);
+    }
+    if (o.user_id) {
+      const takeBack = o.points_credited ? o.points_earned : 0;
+      await tx.run('UPDATE users SET points = GREATEST(0, points + ? - ?) WHERE id = ?', o.points_redeemed || 0, takeBack || 0, o.user_id);
+    }
+    if (o.referral_code && o.points_credited) {
+      await tx.run('UPDATE users SET points = GREATEST(0, points - ?) WHERE referral_code = ?', REFERRER_BONUS_POINTS, o.referral_code);
+    }
+  });
+}
+
 app.post('/api/orders', async (req, res) => {
   const { customer, items, couponCode, paymentMethod, redeemPoints, referralCode } = req.body || {};
   if (!customer?.name || !customer?.phone || !customer?.address || !customer?.city || !customer?.pincode) {
     return res.status(400).json({ error: 'Missing delivery details' });
   }
+  if (!validPhone(customer.phone)) return res.status(400).json({ error: 'Please enter a valid 10-digit phone number' });
+  if (!/^\d{6}$/.test(String(customer.pincode).trim())) return res.status(400).json({ error: 'Please enter a valid 6-digit PIN code' });
+  if (customer.email && !EMAIL_RE.test(String(customer.email).trim())) return res.status(400).json({ error: 'Please enter a valid email address' });
   if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'Cart is empty' });
+  if (items.length > 50) return res.status(400).json({ error: 'Too many items in one order' });
+  const clip = (v, n) => String(v ?? '').trim().slice(0, n);
+  const c = {
+    name: clip(customer.name, 80), email: clip(customer.email, 120).toLowerCase(), phone: clip(customer.phone, 20),
+    address: clip(customer.address, 300), landmark: clip(customer.landmark, 120), city: clip(customer.city, 60),
+    state: clip(customer.state, 60), pincode: clip(customer.pincode, 6),
+  };
 
   // Re-price everything server-side — never trust client totals
   const priced = [];
@@ -318,7 +481,6 @@ app.post('/api/orders', async (req, res) => {
   const total = Math.max(1, subtotal - discount + shipping);
   const pointsEarned = user ? Math.floor(total / POINTS_EARN_PER_RUPEES) : 0;
 
-  const orderNumber = 'QDN' + Date.now().toString(36).toUpperCase() + crypto.randomInt(100, 999);
   // Two ways to pay, both before dispatch: Razorpay gateway, or direct UPI/bank
   // transfer to the store's own account (0% fees, verified manually by staff).
   const method = paymentMethod === 'upi-direct' ? 'upi-direct' : 'online';
@@ -327,31 +489,37 @@ app.post('/api/orders', async (req, res) => {
   // Order, stock, points and cart recovery are written together: if any step
   // fails (e.g. someone else bought the last unit meanwhile) nothing is saved.
   const OUT_OF_STOCK = Symbol('out-of-stock');
-  try {
-    await db.transaction(async (tx) => {
-      await tx.run(`INSERT INTO orders
-        (order_number, user_id, customer_name, customer_email, customer_phone, address, landmark, city, state, pincode, items, subtotal, discount, coupon_code, shipping, total, payment_method, payment_status, points_earned, points_redeemed, referral_code)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, orderNumber, user?.id ?? null, customer.name, customer.email || '', customer.phone, customer.address, customer.landmark || '', customer.city, customer.state || '', customer.pincode, JSON.stringify(priced), subtotal, discount, appliedCoupon, shipping, total, method, paymentStatus, pointsEarned, pointsRedeemed, usedReferral);
+  let orderNumber;
+  for (let attempt = 1; ; attempt++) {
+    orderNumber = newOrderNumber();
+    try {
+      await db.transaction(async (tx) => {
+        await tx.run(`INSERT INTO orders
+          (order_number, user_id, customer_name, customer_email, customer_phone, address, landmark, city, state, pincode, items, subtotal, discount, coupon_code, shipping, total, payment_method, payment_status, points_earned, points_redeemed, referral_code, points_credited)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`, orderNumber, user?.id ?? null, c.name, c.email, c.phone, c.address, c.landmark, c.city, c.state, c.pincode, JSON.stringify(priced), subtotal, discount, appliedCoupon, shipping, total, method, paymentStatus, pointsEarned, pointsRedeemed, usedReferral);
 
-      for (const i of priced) {
-        const { changes } = await tx.run('UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?', i.quantity, i.id, i.quantity);
-        if (changes === 0) throw Object.assign(new Error(`${i.name} just went out of stock`), { code: OUT_OF_STOCK });
-      }
+        for (const i of priced) {
+          const { changes } = await tx.run('UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?', i.quantity, i.id, i.quantity);
+          if (changes === 0) throw Object.assign(new Error(`${i.name} just went out of stock`), { code: OUT_OF_STOCK });
+        }
 
-      // Loyalty ledger + referral bonus
-      if (user) {
-        await tx.run('UPDATE users SET points = points - ? + ? WHERE id = ?', pointsRedeemed, pointsEarned, user.id);
-      }
-      if (usedReferral) {
-        await tx.run('UPDATE users SET points = points + ? WHERE referral_code = ?', REFERRER_BONUS_POINTS, usedReferral);
-      }
+        // Redeemed points are held now (given back if the order is cancelled).
+        // Earned points and the referrer's bonus are paid when the payment is verified.
+        if (user && pointsRedeemed) {
+          const { changes } = await tx.run('UPDATE users SET points = points - ? WHERE id = ? AND points >= ?', pointsRedeemed, user.id, pointsRedeemed);
+          if (changes === 0) throw Object.assign(new Error('Your points balance changed — please try again'), { code: OUT_OF_STOCK });
+        }
 
-      // This cart made it through — clear any abandoned-cart record
-      await tx.run('UPDATE abandoned_carts SET recovered = 1 WHERE phone = ?', customer.phone);
-    });
-  } catch (err) {
-    if (err.code === OUT_OF_STOCK) return res.status(400).json({ error: err.message });
-    throw err;
+        // This cart made it through — clear any abandoned-cart record (stored by digits)
+        await tx.run('UPDATE abandoned_carts SET recovered = 1 WHERE phone = ?', digitsOf(c.phone));
+      });
+      break;
+    } catch (err) {
+      if (err.code === OUT_OF_STOCK) return res.status(400).json({ error: err.message });
+      // Order ID already taken (vanishingly rare) — roll back and try a fresh one
+      if (err.code === '23505' && String(err.constraint || '').includes('order_number') && attempt < 5) continue;
+      throw err;
+    }
   }
 
   // For online payment, hand back a Razorpay order for the frontend widget
@@ -392,31 +560,88 @@ app.post('/api/payments/upi-claim', async (req, res) => {
   const { orderNumber, phone, utr } = req.body || {};
   const ref = String(utr || '').trim().slice(0, 40);
   if (ref.length < 6) return res.status(400).json({ error: 'Please enter the transaction ID (UTR) from your UPI app' });
-  const order = await db.get('SELECT * FROM orders WHERE order_number = ? AND customer_phone = ?', String(orderNumber || '').toUpperCase(), String(phone || ''));
+  const order = await findOrderForCustomer(orderNumber, phone);
   if (!order) return res.status(404).json({ error: 'Order not found' });
   if (order.payment_status === 'paid') return res.json({ ok: true, status: 'paid' });
   await db.run("UPDATE orders SET payment_status = 'claimed', payment_id = ? WHERE order_number = ?", ref, order.order_number);
   res.json({ ok: true, status: 'claimed' });
 });
 
+// Browser callback after the Razorpay checkout succeeds. The order is only
+// confirmed once the payment is proven genuine (signature) AND Razorpay itself
+// reports the full amount as captured for this order.
 app.post('/api/payments/verify', async (req, res) => {
   const { orderNumber, razorpayOrderId, razorpayPaymentId, razorpaySignature } = req.body || {};
-  const order = await db.get('SELECT * FROM orders WHERE order_number = ?', orderNumber);
-  if (!order || order.payment_id !== razorpayOrderId) return res.status(400).json({ error: 'Order mismatch' });
+  const order = await db.get('SELECT * FROM orders WHERE order_number = ?', String(orderNumber || '').toUpperCase());
+  if (!order) return res.status(404).json({ error: 'Order not found' });
+  if (order.payment_status === 'paid') return res.json({ ok: true, status: 'paid', orderNumber: order.order_number });
+  if (order.payment_id !== razorpayOrderId) return res.status(400).json({ error: 'Order mismatch' });
   if (!verifyRazorpaySignature(razorpayOrderId, razorpayPaymentId, razorpaySignature)) {
     return res.status(400).json({ error: 'Payment signature verification failed' });
   }
-  await db.run("UPDATE orders SET payment_status = 'paid', payment_id = ? WHERE order_number = ?", razorpayPaymentId, orderNumber);
-  const paidOrder = { ...order, payment_status: 'paid' };
-  notifyOrderStatus(paidOrder, 'confirmed').catch(() => {});
-  notifyAdminNewOrder(paidOrder).catch(() => {}); // alert the store owner
+
+  let payment;
+  try {
+    payment = await fetchRazorpayPayment(razorpayPaymentId);
+  } catch (err) {
+    console.error('[razorpay verify]', err.message);
+    return res.status(502).json({ error: 'Could not confirm the payment with Razorpay. If money was deducted, your order will be confirmed automatically.' });
+  }
+  const problem = paymentProblem(payment, order, razorpayOrderId);
+  if (problem === 'pending') {
+    // Bank approved but Razorpay hasn't captured yet — the webhook confirms it shortly
+    return res.json({ ok: true, status: 'processing', orderNumber: order.order_number });
+  }
+  if (problem) {
+    console.error(`[razorpay verify] ${order.order_number}: ${problem}`);
+    return res.status(400).json({ error: 'Payment could not be verified' });
+  }
+
+  await confirmOrderPayment(order.order_number, razorpayPaymentId);
+  res.json({ ok: true, status: 'paid', orderNumber: order.order_number });
+});
+
+// Server-to-server confirmation from Razorpay. Catches payments where the
+// customer closed the browser before the verify call above could run.
+// Set up in Razorpay Dashboard → Settings → Webhooks:
+//   URL  https://<your-domain>/api/payments/webhook
+//   events  payment.captured, order.paid
+//   secret  same value as RAZORPAY_WEBHOOK_SECRET
+app.post('/api/payments/webhook', async (req, res) => {
+  if (!razorpayWebhookEnabled()) return res.status(503).json({ error: 'Webhook not configured' });
+  if (!verifyRazorpayWebhook(req.rawBody, req.get('x-razorpay-signature'))) {
+    return res.status(400).json({ error: 'Invalid signature' });
+  }
+  const { event, payload } = req.body || {};
+  if (event !== 'payment.captured' && event !== 'order.paid') return res.json({ ok: true, ignored: event });
+
+  const payment = payload?.payment?.entity;
+  const rzpOrder = payload?.order?.entity;
+  const rzpOrderId = payment?.order_id || rzpOrder?.id;
+  // Unpaid orders store the Razorpay order id, paid ones the payment id; the
+  // receipt on the Razorpay order is our own order number.
+  const order = (rzpOrderId && await db.get('SELECT * FROM orders WHERE payment_id = ?', rzpOrderId))
+    || (payment?.id && await db.get('SELECT * FROM orders WHERE payment_id = ?', payment.id))
+    || (rzpOrder?.receipt && await db.get('SELECT * FROM orders WHERE order_number = ?', rzpOrder.receipt));
+  if (!order) {
+    console.error(`[razorpay webhook] no order for ${rzpOrderId || rzpOrder?.receipt}`);
+    return res.json({ ok: true }); // 200 so Razorpay doesn't keep retrying an unknown order
+  }
+  if (order.payment_status === 'paid') return res.json({ ok: true });
+
+  const problem = paymentProblem(payment, order, rzpOrderId);
+  if (problem) {
+    console.error(`[razorpay webhook] ${order.order_number}: ${problem}`);
+    return res.json({ ok: true });
+  }
+  await confirmOrderPayment(order.order_number, payment.id);
   res.json({ ok: true });
 });
 
 // Re-open payment for an order whose checkout window was closed before paying
 app.post('/api/payments/retry', async (req, res) => {
   const { orderNumber, phone } = req.body || {};
-  const order = await db.get('SELECT * FROM orders WHERE order_number = ? AND customer_phone = ?', String(orderNumber || '').toUpperCase(), String(phone || ''));
+  const order = await findOrderForCustomer(orderNumber, phone);
   if (!order) return res.status(404).json({ error: 'Order not found' });
   if (order.payment_status === 'paid') return res.json({ paid: true, payment: null });
   if (!razorpayEnabled()) return res.status(400).json({ error: 'Online payments are not available right now' });
@@ -445,7 +670,10 @@ app.post('/api/cart/track', async (req, res) => {
 app.post('/api/subscriptions', async (req, res) => {
   const { name, phone, email, plan } = req.body || {};
   if (!name || !phone || !plan) return res.status(400).json({ error: 'name, phone and plan are required' });
-  await db.run('INSERT INTO subscriptions (name, phone, email, plan) VALUES (?, ?, ?, ?)', name, phone, email || '', plan);
+  if (!['starter', 'family', 'royal'].includes(plan)) return res.status(400).json({ error: 'Unknown plan' });
+  if (!validPhone(phone)) return res.status(400).json({ error: 'Please enter a valid 10-digit phone number' });
+  if (email && !EMAIL_RE.test(String(email).trim())) return res.status(400).json({ error: 'Please enter a valid email address' });
+  await db.run('INSERT INTO subscriptions (name, phone, email, plan) VALUES (?, ?, ?, ?)', String(name).trim().slice(0, 80), String(phone).trim().slice(0, 20), String(email || '').trim().slice(0, 120), plan);
   res.json({ ok: true });
 });
 
@@ -455,7 +683,7 @@ function serializeOrder(o) {
 
 app.get('/api/orders/track', async (req, res) => {
   const { orderNumber, phone } = req.query;
-  const order = await db.get('SELECT * FROM orders WHERE order_number = ? AND customer_phone = ?', String(orderNumber || '').toUpperCase(), String(phone || ''));
+  const order = await findOrderForCustomer(orderNumber, phone);
   if (!order) return res.status(404).json({ error: 'No order found for that order number and phone' });
   res.json(serializeOrder(order));
 });
@@ -503,6 +731,45 @@ async function uniqueSlug(table, base, excludeId = null) {
     slug = `${base}-${++n}`;
   }
 }
+
+// ---------- visitor counter ----------
+// Each storefront tab pings every 30s with an anonymous random id kept in the
+// browser. "Live" = pinged within the last 75s (kept in memory); "total" =
+// distinct browsers ever seen (stored in the visitors table).
+const LIVE_WINDOW_MS = 75_000;
+const DB_TOUCH_MS = 10 * 60_000; // refresh last_seen in the DB at most every 10 min per visitor
+const liveVisitors = new Map(); // visitorId -> { seen: ms, savedAt: ms }
+
+app.post('/api/visits/ping', async (req, res) => {
+  const id = String(req.body?.visitorId || '');
+  if (!/^[a-zA-Z0-9-]{16,64}$/.test(id)) return res.status(400).json({ error: 'Invalid visitor id' });
+  const now = Date.now();
+  const entry = liveVisitors.get(id);
+  if (!entry || now - entry.savedAt > DB_TOUCH_MS) {
+    await db.run(`INSERT INTO visitors (visitor_id) VALUES (?)
+      ON CONFLICT (visitor_id) DO UPDATE SET last_seen = now()`, id);
+    liveVisitors.set(id, { seen: now, savedAt: now });
+  } else {
+    entry.seen = now;
+  }
+  res.json({ ok: true });
+});
+
+// Forget visitors who left, so the map stays small
+setInterval(() => {
+  const cutoff = Date.now() - LIVE_WINDOW_MS;
+  for (const [id, v] of liveVisitors) if (v.seen < cutoff) liveVisitors.delete(id);
+}, 60_000).unref();
+
+app.get('/api/admin/visitors', requireStaff, async (_req, res) => {
+  const cutoff = Date.now() - LIVE_WINDOW_MS;
+  let live = 0;
+  for (const v of liveVisitors.values()) if (v.seen >= cutoff) live++;
+  const { total, today } = await db.get(`SELECT COUNT(*) AS total,
+    COUNT(*) FILTER (WHERE last_seen >= date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata') AS today
+    FROM visitors`);
+  res.json({ live, total, today });
+});
 
 // ---------- admin: dashboard stats ----------
 app.get('/api/admin/stats', requireAdmin, async (_req, res) => {
@@ -675,7 +942,9 @@ app.put('/api/admin/blog/:id', requireAdmin, async (req, res) => {
   const post = await db.get('SELECT * FROM blog_posts WHERE id = ?', req.params.id);
   if (!post) return res.status(404).json({ error: 'Post not found' });
   const { title, excerpt, content, image, published } = req.body || {};
-  await db.run('UPDATE blog_posts SET title = ?, excerpt = ?, content = ?, image = ?, published = ? WHERE id = ?', title ?? post.title, excerpt ?? post.excerpt, content ?? post.content, image ?? post.image, published === false ? 0 : 1, req.params.id);
+  // Only change visibility when the editor actually sent it
+  const visible = published === undefined ? post.published : (published === false ? 0 : 1);
+  await db.run('UPDATE blog_posts SET title = ?, excerpt = ?, content = ?, image = ?, published = ? WHERE id = ?', title ?? post.title, excerpt ?? post.excerpt, content ?? post.content, image ?? post.image, visible, req.params.id);
   res.json({ ok: true });
 });
 
@@ -698,22 +967,30 @@ app.patch('/api/admin/orders/:id', requireStaff, async (req, res) => {
   const { status, trackingNumber, courier } = req.body || {};
   const order = await db.get('SELECT * FROM orders WHERE id = ?', req.params.id);
   if (!order) return res.status(404).json({ error: 'Order not found' });
+  // Validate everything before changing anything
+  if (status && !ORDER_STATUSES.includes(status)) return res.status(400).json({ error: `status must be one of ${ORDER_STATUSES.join(', ')}` });
+  if (status && status !== 'cancelled' && order.status === 'cancelled') {
+    return res.status(400).json({ error: 'A cancelled order cannot be reopened — please place a new order' });
+  }
+  if (req.body?.paymentStatus === 'paid' && order.status === 'cancelled') {
+    return res.status(400).json({ error: 'This order is cancelled' });
+  }
 
   if (trackingNumber !== undefined || courier !== undefined) {
     await db.run('UPDATE orders SET tracking_number = ?, courier = ? WHERE id = ?', String(trackingNumber ?? order.tracking_number).slice(0, 60), String(courier ?? order.courier).slice(0, 40), req.params.id);
   }
   if (req.body?.paymentStatus === 'paid' && order.payment_status !== 'paid') {
     // Staff verified a direct UPI / bank transfer against the bank statement
-    await db.run("UPDATE orders SET payment_status = 'paid' WHERE id = ?", req.params.id);
-    const fresh = await db.get('SELECT * FROM orders WHERE id = ?', req.params.id);
-    notifyOrderStatus(fresh, 'confirmed').catch(() => {});
+    await confirmOrderPayment(order.order_number, null, { alertAdmin: false });
   }
   if (status) {
-    if (!ORDER_STATUSES.includes(status)) return res.status(400).json({ error: `status must be one of ${ORDER_STATUSES.join(', ')}` });
     await db.run('UPDATE orders SET status = ? WHERE id = ?', status, req.params.id);
-    // Automatic WhatsApp/email to the customer on every status change
-    const fresh = await db.get('SELECT * FROM orders WHERE id = ?', req.params.id);
-    notifyOrderStatus(fresh, status).catch(() => {});
+    if (status === 'cancelled') await releaseCancelledOrder(order.id);
+    // Automatic WhatsApp/email to the customer on every status change (not on repeats)
+    if (status !== order.status) {
+      const fresh = await db.get('SELECT * FROM orders WHERE id = ?', req.params.id);
+      notifyOrderStatus(fresh, status).catch(() => {});
+    }
   }
   res.json({ ok: true });
 });
@@ -821,17 +1098,18 @@ app.get('/api/config', async (_req, res) => {
 app.get('/api/feeds/google-merchant.xml', async (_req, res) => {
   const SITE_URL = process.env.SITE_URL || 'https://qualitydatesandnuts.com';
   const products = (await db.all('SELECT * FROM products')).map(productWithPublicImagePaths);
+  const x = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const items = products.map((p) => `    <item>
-      <g:id>${p.slug}</g:id>
-      <g:title>${p.name} ${p.weight}</g:title>
-      <g:description>${p.description.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</g:description>
-      <g:link>${SITE_URL}/product/${p.slug}</g:link>
-      <g:image_link>${SITE_URL}${p.image}</g:image_link>
+      <g:id>${x(p.slug)}</g:id>
+      <g:title>${x(`${p.name} ${p.weight}`)}</g:title>
+      <g:description>${x(p.description)}</g:description>
+      <g:link>${x(`${SITE_URL}/product/${p.slug}`)}</g:link>
+      <g:image_link>${x(`${SITE_URL}${p.image}`)}</g:image_link>
       <g:availability>${p.stock > 0 ? 'in_stock' : 'out_of_stock'}</g:availability>
       <g:price>${p.price}.00 INR</g:price>
       <g:brand>Quality Dates and Nuts</g:brand>
       <g:condition>new</g:condition>
-      <g:product_type>${p.category}</g:product_type>
+      <g:product_type>${x(p.category)}</g:product_type>
     </item>`).join('\n');
   res.type('application/xml').send(`<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:g="http://base.google.com/ns/1.0">
@@ -910,7 +1188,8 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
 
 // ---------- admin: CSV exports ----------
 function toCsv(rows, columns) {
-  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  // Prefix cells starting with = + - @ so Excel/Sheets never run them as formulas
+  const esc = (v) => { let t = String(v ?? ''); if (/^[=+\-@\t\r]/.test(t)) t = `'${t}`; return `"${t.replace(/"/g, '""')}"`; };
   return [columns.map(esc).join(','), ...rows.map((r) => columns.map((c) => esc(r[c])).join(','))].join('\r\n');
 }
 
@@ -932,6 +1211,9 @@ app.get('/api/health', async (_req, res) => {
   await db.get('SELECT 1');
   res.json({ ok: true });
 });
+
+// Any /api path not handled above: JSON 404 (not the storefront's HTML page)
+app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 
 // Errors from async handlers land here. Postgres rejects malformed values
 // (e.g. /api/admin/products/abc) where SQLite silently matched nothing.

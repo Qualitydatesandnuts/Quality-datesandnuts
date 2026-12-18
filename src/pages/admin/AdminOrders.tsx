@@ -180,7 +180,7 @@ export default function AdminOrders() {
                         {o.items.map((i) => (
                           <li key={i.id} className="flex items-center gap-3 text-sm">
                             <img src={i.image} alt="" className="w-10 h-11 rounded-lg object-cover bg-cream-dark" />
-                            <span className="flex-1 text-cocoa">{i.name} × {i.quantity}</span>
+                            <span className="flex-1 text-cocoa">{i.name}{i.weight ? ` · ${i.weight}` : ''} × {i.quantity}</span>
                             <span className="font-semibold text-espresso">{inr(i.price * i.quantity)}</span>
                           </li>
                         ))}

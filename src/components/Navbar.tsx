@@ -75,7 +75,7 @@ export default function Navbar() {
       >
         <nav className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8" aria-label="Main navigation">
           <div className="flex justify-between items-center h-[70px]">
-            <Link to="/" className="flex-shrink-0 flex items-center gap-2.5" aria-label="Quality Dates and Nuts home">
+            <Link to="/" className="flex-shrink-0 flex items-center gap-2.5" aria-label="Quality Dates &amp; Nuts — home">
               <img src="/logo.png" alt="" className="w-11 h-auto" />
               <span className={`font-serif font-bold leading-tight text-sm hidden sm:block ${solid ? 'text-espresso' : 'text-[#FAF6EF] drop-shadow'}`}>
                 Quality<br />Dates &amp; Nuts
@@ -132,7 +132,7 @@ export default function Navbar() {
               <button onClick={() => setSearchOpen((s) => !s)} aria-label="Search products" className="p-2.5 hover:text-gold transition-colors">
                 <Search className="w-5 h-5 stroke-[1.5]" aria-hidden="true" />
               </button>
-              <Link to="/wishlist" aria-label={`Wishlist, ${wishlistIds.length} items`} className="p-2.5 hover:text-gold transition-colors relative hidden sm:block">
+              <Link to="/wishlist" aria-label={`Wishlist, ${wishlistIds.length} ${wishlistIds.length === 1 ? 'item' : 'items'}`} className="p-2.5 hover:text-gold transition-colors relative hidden sm:block">
                 <Heart className="w-5 h-5 stroke-[1.5]" aria-hidden="true" />
                 {wishlistIds.length > 0 && (
                   <span className="absolute top-0.5 right-0.5 bg-gold text-espresso text-[10px] w-[17px] h-[17px] rounded-full flex items-center justify-center font-bold">
@@ -143,7 +143,7 @@ export default function Navbar() {
               <Link to="/account" aria-label="My account" className="p-2.5 hover:text-gold transition-colors hidden sm:block">
                 <User className="w-5 h-5 stroke-[1.5]" aria-hidden="true" />
               </Link>
-              <button onClick={() => setIsCartOpen(true)} aria-label={`Cart, ${totalItems} items`} className="p-2.5 hover:text-gold transition-colors relative">
+              <button onClick={() => setIsCartOpen(true)} aria-label={`Cart, ${totalItems} ${totalItems === 1 ? 'item' : 'items'}`} className="p-2.5 hover:text-gold transition-colors relative">
                 <ShoppingBag className="w-5 h-5 stroke-[1.5]" aria-hidden="true" />
                 <AnimatePresence>
                   {totalItems > 0 && (

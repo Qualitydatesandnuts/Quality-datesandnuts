@@ -162,7 +162,7 @@ export default function Account() {
                 <span className="text-xs font-bold uppercase tracking-widest text-gold bg-goldlight/20 px-3 py-1 rounded-full">{o.status}</span>
               </div>
               <p className="text-sm text-cocoa">
-                {o.items.map((i) => `${i.name} × ${i.quantity}`).join(' · ')}
+                {o.items.map((i) => `${i.name}${i.weight ? ` · ${i.weight}` : ''} × ${i.quantity}`).join(' · ')}
               </p>
               <p className="text-sm font-bold text-espresso mt-2">{inr(o.total)} · {o.payment_method.toUpperCase()}</p>
             </div>

@@ -23,16 +23,24 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       .finally(() => setLoading(false));
   }, []);
 
+  // Login/register responses carry the basics only; load the full profile
+  // (points balance, referral code) straight away so the account page is complete.
+  const signedIn = async (token: string, basic: User) => {
+    setToken(token);
+    setUser(basic);
+    try {
+      setUser((await api.me()).user);
+    } catch { /* keep the basic profile */ }
+  };
+
   const login = async (email: string, password: string) => {
     const { token, user } = await api.login({ email, password });
-    setToken(token);
-    setUser(user);
+    await signedIn(token, user);
   };
 
   const register = async (name: string, email: string, phone: string, password: string) => {
     const { token, user } = await api.register({ name, email, phone, password });
-    setToken(token);
-    setUser(user);
+    await signedIn(token, user);
   };
 
   const logout = () => {

@@ -104,7 +104,7 @@ export default function TrackOrder() {
           <ul className="space-y-3 border-t border-espresso/10 pt-5">
             {order.items.map((item) => (
               <li key={item.id} className="flex justify-between text-sm">
-                <span className="text-cocoa">{item.name} × {item.quantity}</span>
+                <span className="text-cocoa">{item.name}{item.weight ? ` · ${item.weight}` : ''} × {item.quantity}</span>
                 <span className="font-semibold text-espresso">{inr(item.price * item.quantity)}</span>
               </li>
             ))}

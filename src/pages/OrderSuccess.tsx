@@ -106,7 +106,7 @@ export default function OrderSuccess() {
 
   return (
     <div className="pt-36 pb-24 px-4 sm:px-6 lg:px-8 max-w-2xl mx-auto min-h-screen relative overflow-hidden">
-      <Seo title="Order Confirmed" description="Your Quality Dates and Nuts order has been placed successfully." path="/order-success" />
+      <Seo title={paid ? 'Order Confirmed' : 'Payment Pending'} description="Your Quality Dates and Nuts order has been placed successfully." path="/order-success" />
 
       {/* confetti */}
       <div className="absolute inset-0 pointer-events-none" aria-hidden="true">
@@ -132,9 +132,11 @@ export default function OrderSuccess() {
       </motion.div>
 
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.25 }} className="text-center">
-        <h1 className="font-serif text-4xl font-semibold text-espresso">Order confirmed!</h1>
+        <h1 className="font-serif text-4xl font-semibold text-espresso">{paid ? 'Order confirmed!' : 'Order placed — payment pending'}</h1>
         <p className="text-cocoa-light mt-3">
-          Thank you for choosing us. Your order number is
+          {paid
+            ? 'Payment verified. We’ve sent your confirmation on WhatsApp and email. Your order ID is'
+            : 'We confirm your order as soon as the payment is verified. Your order ID is'}
         </p>
         <p className="font-mono text-xl font-bold text-espresso bg-white border border-espresso/10 rounded-2xl px-6 py-3 inline-block mt-3 select-all">
           {orderNumber}
