@@ -7,6 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { db, DATA_DIR, rowToProduct, getSetting, setSetting } from './db.js';
 import { notifyOrderStatus, notifyAdminNewOrder, lowStockAlert } from './notifications.js';
 import { razorpayEnabled, createRazorpayOrder, verifyRazorpaySignature, razorpayKeyId } from './razorpay.js';
+import { importSqliteOnFirstStart } from './sqlite-import.js';
+
+// Moving from SQLite: copy the old store.db into an empty Postgres before
+// anything else (including the default-admin bootstrap) writes to it.
+await importSqliteOnFirstStart();
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 // Uploads live next to the database in DATA_DIR (the persistent volume on Railway),

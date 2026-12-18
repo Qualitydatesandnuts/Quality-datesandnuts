@@ -22,7 +22,9 @@ Tables are created automatically when the API starts.
 
 ### Moving from the old SQLite store
 
-Earlier versions kept everything in `store.db`. To copy it into PostgreSQL once:
+Earlier versions kept everything in `store.db`. On its first start with an empty PostgreSQL, the server copies `DATA_DIR/store.db` across automatically before serving requests (set `SKIP_SQLITE_IMPORT=1` to turn this off). The file itself is left in place as a backup.
+
+To copy by hand, for example from another file:
 
 ```bash
 npm run migrate:sqlite -- path/to/store.db   # defaults to DATA_DIR/store.db
